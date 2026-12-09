@@ -1,0 +1,288 @@
+/**
+ * audio.ts — Web Audio synthesized SFX + adaptive music. No audio files; everything
+ * is synthesized at runtime. Mute state persists in localStorage.
+ */
+
+export type SfxId =
+  | "shoot_pistol" | "shoot_shotgun" | "shoot_smg" | "shoot_railgun" | "shoot_plasma"
+  | "shoot_flame" | "shoot_minigun" | "shoot_crossbow" | "shoot_grenade" | "shoot_tesla" | "shoot_laser"
+  | "zombie_hit" | "zombie_die" | "player_hurt" | "reload" | "empty"
+  | "coin" | "gem" | "powerup" | "heal" | "xp"
+  | "upgrade" | "ui" | "wave" | "boss" | "dash" | "crate"
+  | "win" | "lose" | "levelup" | "talent" | "perk" | "nuke" | "explode" | "beam" | "charge";
+
+const MUTE_KEY = "game.muted";
+
+function readMuted(): boolean {
+  try { return localStorage.getItem(MUTE_KEY) === "1"; } catch { return false; }
+}
+function writeMuted(v: boolean): void {
+  try { localStorage.setItem(MUTE_KEY, v ? "1" : "0"); } catch { /* in-memory only */ }
+}
+
+interface Tone { type: OscillatorType; f0: number; f1: number; dur: number; gain: number; delay?: number }
+
+const SFX: Record<SfxId, Tone[]> = {
+  shoot_pistol: [{ type: "square", f0: 520, f1: 120, dur: 0.09, gain: 0.22 }],
+  shoot_shotgun: [
+    { type: "sawtooth", f0: 240, f1: 50, dur: 0.18, gain: 0.34 },
+    { type: "square", f0: 90, f1: 40, dur: 0.12, gain: 0.3, delay: 0.01 },
+  ],
+  shoot_smg: [{ type: "square", f0: 700, f1: 180, dur: 0.05, gain: 0.16 }],
+  shoot_railgun: [
+    { type: "sawtooth", f0: 1400, f1: 200, dur: 0.22, gain: 0.28 },
+    { type: "sine", f0: 2200, f1: 500, dur: 0.15, gain: 0.14, delay: 0.02 },
+  ],
+  shoot_plasma: [
+    { type: "sine", f0: 300, f1: 900, dur: 0.14, gain: 0.24 },
+    { type: "sawtooth", f0: 140, f1: 60, dur: 0.18, gain: 0.2, delay: 0.03 },
+  ],
+  shoot_flame: [{ type: "sawtooth", f0: 180, f1: 90, dur: 0.12, gain: 0.12 }],
+  shoot_minigun: [{ type: "square", f0: 820, f1: 220, dur: 0.04, gain: 0.13 }],
+  shoot_crossbow: [
+    { type: "triangle", f0: 900, f1: 300, dur: 0.08, gain: 0.2 },
+    { type: "sine", f0: 1400, f1: 700, dur: 0.1, gain: 0.1, delay: 0.02 },
+  ],
+  shoot_grenade: [{ type: "sine", f0: 220, f1: 90, dur: 0.14, gain: 0.22 }],
+  shoot_tesla: [
+    { type: "sawtooth", f0: 2200, f1: 300, dur: 0.12, gain: 0.2 },
+    { type: "square", f0: 3200, f1: 800, dur: 0.08, gain: 0.1, delay: 0.02 },
+  ],
+  shoot_laser: [
+    { type: "sawtooth", f0: 1800, f1: 400, dur: 0.18, gain: 0.24 },
+    { type: "sine", f0: 2600, f1: 600, dur: 0.12, gain: 0.12, delay: 0.03 },
+  ],
+  zombie_hit: [{ type: "triangle", f0: 200, f1: 90, dur: 0.07, gain: 0.2 }],
+  zombie_die: [
+    { type: "sawtooth", f0: 160, f1: 40, dur: 0.28, gain: 0.26 },
+    { type: "square", f0: 80, f1: 30, dur: 0.2, gain: 0.2, delay: 0.04 },
+  ],
+  player_hurt: [
+    { type: "sawtooth", f0: 300, f1: 80, dur: 0.25, gain: 0.3 },
+    { type: "square", f0: 150, f1: 60, dur: 0.2, gain: 0.22, delay: 0.03 },
+  ],
+  reload: [
+    { type: "square", f0: 320, f1: 320, dur: 0.05, gain: 0.14 },
+    { type: "square", f0: 480, f1: 480, dur: 0.05, gain: 0.14, delay: 0.12 },
+  ],
+  empty: [{ type: "square", f0: 220, f1: 180, dur: 0.05, gain: 0.12 }],
+  coin: [
+    { type: "sine", f0: 880, f1: 880, dur: 0.06, gain: 0.16 },
+    { type: "sine", f0: 1320, f1: 1320, dur: 0.09, gain: 0.14, delay: 0.06 },
+  ],
+  gem: [
+    { type: "sine", f0: 1046, f1: 1046, dur: 0.07, gain: 0.16 },
+    { type: "sine", f0: 1568, f1: 1568, dur: 0.09, gain: 0.15, delay: 0.07 },
+    { type: "sine", f0: 2093, f1: 2093, dur: 0.12, gain: 0.12, delay: 0.14 },
+  ],
+  powerup: [
+    { type: "triangle", f0: 440, f1: 880, dur: 0.16, gain: 0.2 },
+    { type: "triangle", f0: 660, f1: 1320, dur: 0.16, gain: 0.16, delay: 0.1 },
+  ],
+  heal: [{ type: "sine", f0: 520, f1: 1040, dur: 0.3, gain: 0.2 }],
+  upgrade: [
+    { type: "square", f0: 523, f1: 523, dur: 0.08, gain: 0.16 },
+    { type: "square", f0: 659, f1: 659, dur: 0.08, gain: 0.16, delay: 0.08 },
+    { type: "square", f0: 784, f1: 784, dur: 0.12, gain: 0.18, delay: 0.16 },
+  ],
+  ui: [{ type: "sine", f0: 600, f1: 720, dur: 0.05, gain: 0.12 }],
+  wave: [
+    { type: "sawtooth", f0: 110, f1: 220, dur: 0.4, gain: 0.18 },
+    { type: "square", f0: 220, f1: 440, dur: 0.3, gain: 0.12, delay: 0.15 },
+  ],
+  boss: [
+    { type: "sawtooth", f0: 80, f1: 45, dur: 0.7, gain: 0.34 },
+    { type: "square", f0: 55, f1: 35, dur: 0.6, gain: 0.26, delay: 0.1 },
+  ],
+  dash: [{ type: "sine", f0: 300, f1: 900, dur: 0.14, gain: 0.18 }],
+  crate: [
+    { type: "square", f0: 392, f1: 392, dur: 0.07, gain: 0.16 },
+    { type: "square", f0: 523, f1: 523, dur: 0.1, gain: 0.16, delay: 0.08 },
+  ],
+  win: [
+    { type: "sine", f0: 523, f1: 523, dur: 0.12, gain: 0.2 },
+    { type: "sine", f0: 659, f1: 659, dur: 0.12, gain: 0.2, delay: 0.12 },
+    { type: "sine", f0: 784, f1: 784, dur: 0.12, gain: 0.2, delay: 0.24 },
+    { type: "sine", f0: 1046, f1: 1046, dur: 0.25, gain: 0.22, delay: 0.36 },
+  ],
+  lose: [
+    { type: "sawtooth", f0: 220, f1: 110, dur: 0.4, gain: 0.24 },
+    { type: "sawtooth", f0: 165, f1: 82, dur: 0.5, gain: 0.24, delay: 0.3 },
+  ],
+  xp: [{ type: "sine", f0: 660, f1: 990, dur: 0.07, gain: 0.1 }],
+  levelup: [
+    { type: "sine", f0: 523, f1: 523, dur: 0.1, gain: 0.2 },
+    { type: "sine", f0: 659, f1: 659, dur: 0.1, gain: 0.2, delay: 0.09 },
+    { type: "sine", f0: 784, f1: 784, dur: 0.1, gain: 0.2, delay: 0.18 },
+    { type: "sine", f0: 1046, f1: 1046, dur: 0.22, gain: 0.22, delay: 0.27 },
+  ],
+  talent: [
+    { type: "triangle", f0: 440, f1: 880, dur: 0.18, gain: 0.2 },
+    { type: "triangle", f0: 554, f1: 1108, dur: 0.2, gain: 0.18, delay: 0.12 },
+  ],
+  perk: [
+    { type: "square", f0: 392, f1: 392, dur: 0.08, gain: 0.16 },
+    { type: "square", f0: 587, f1: 587, dur: 0.14, gain: 0.16, delay: 0.08 },
+  ],
+  nuke: [
+    { type: "sawtooth", f0: 120, f1: 30, dur: 0.8, gain: 0.4 },
+    { type: "sine", f0: 60, f1: 24, dur: 0.9, gain: 0.34, delay: 0.05 },
+  ],
+  explode: [
+    { type: "sawtooth", f0: 200, f1: 40, dur: 0.35, gain: 0.3 },
+    { type: "square", f0: 90, f1: 30, dur: 0.3, gain: 0.26, delay: 0.04 },
+  ],
+  beam: [
+    { type: "sawtooth", f0: 1600, f1: 200, dur: 0.4, gain: 0.26 },
+    { type: "sine", f0: 90, f1: 45, dur: 0.4, gain: 0.2, delay: 0.05 },
+  ],
+  charge: [
+    { type: "sawtooth", f0: 90, f1: 260, dur: 0.5, gain: 0.26 },
+    { type: "sawtooth", f0: 260, f1: 60, dur: 0.3, gain: 0.3, delay: 0.5 },
+  ],
+};
+
+export class AudioSystem {
+  private ctx: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private musicGain: GainNode | null = null;
+  private musicTimer: number | null = null;
+  private musicStep = 0;
+  private disposed = false;
+  muted = false;
+
+  private readonly unlock = () => { this.ensureCtx(); this.detachUnlock(); };
+
+  constructor() {
+    this.muted = readMuted();
+    window.addEventListener("pointerdown", this.unlock);
+    window.addEventListener("keydown", this.unlock);
+  }
+
+  private detachUnlock(): void {
+    window.removeEventListener("pointerdown", this.unlock);
+    window.removeEventListener("keydown", this.unlock);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.detachUnlock();
+    this.stopMusic();
+    this.master?.disconnect();
+    this.master = null;
+    this.musicGain = null;
+    const ctx = this.ctx;
+    this.ctx = null;
+    if (ctx && ctx.state !== "closed") void ctx.close();
+  }
+
+  private ensureCtx(): AudioContext {
+    if (!this.ctx) {
+      this.ctx = new AudioContext();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = this.muted ? 0 : 0.5;
+      this.master.connect(this.ctx.destination);
+    }
+    if (this.ctx.state === "suspended") void this.ctx.resume();
+    return this.ctx;
+  }
+
+  toggleMute(): boolean {
+    this.muted = !this.muted;
+    writeMuted(this.muted);
+    if (this.master) this.master.gain.value = this.muted ? 0 : 0.5;
+    return this.muted;
+  }
+
+  sfx(id: SfxId): void {
+    if (this.disposed || this.muted) return;
+    const ctx = this.ensureCtx();
+    if (!this.master) return;
+    const t0 = ctx.currentTime;
+    for (const tone of SFX[id]) {
+      const t = t0 + (tone.delay ?? 0);
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      osc.type = tone.type;
+      osc.frequency.setValueAtTime(tone.f0, t);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(1, tone.f1), t + tone.dur);
+      env.gain.setValueAtTime(tone.gain, t);
+      env.gain.exponentialRampToValueAtTime(0.001, t + tone.dur);
+      osc.connect(env).connect(this.master);
+      osc.start(t);
+      osc.stop(t + tone.dur + 0.02);
+    }
+  }
+
+  /**
+   * Adaptive music: a dark 4-on-the-floor pulse whose layers thicken with intensity
+   * (0 = title/menu, 1 = normal waves, 2 = boss). Runs on a timer so it survives
+   * without the game loop.
+   */
+  startMusic(intensity: number): void {
+    if (this.disposed) return;
+    const ctx = this.ensureCtx();
+    if (!this.master) return;
+    this.stopMusic();
+    this.musicGain = ctx.createGain();
+    this.musicGain.gain.value = 0.5;
+    this.musicGain.connect(this.master);
+    this.musicStep = 0;
+    const bpm = intensity >= 2 ? 140 : intensity === 1 ? 120 : 90;
+    const stepDur = 60 / bpm / 2; // eighth notes
+    const bassNotes = intensity >= 2 ? [55, 55, 65.4, 49] : [55, 55, 58.3, 49]; // A1 A1 C2 G1
+    const tick = () => {
+      if (this.disposed || !this.ctx || !this.musicGain) return;
+      const t = this.ctx.currentTime;
+      const s = this.musicStep++;
+      // bass pulse every beat
+      if (s % 2 === 0) {
+        const osc = this.ctx.createOscillator();
+        const env = this.ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.value = bassNotes[(s / 2) % bassNotes.length];
+        env.gain.setValueAtTime(0.14, t);
+        env.gain.exponentialRampToValueAtTime(0.001, t + stepDur * 1.8);
+        osc.connect(env).connect(this.musicGain);
+        osc.start(t);
+        osc.stop(t + stepDur * 2);
+      }
+      // hat on off-beats at higher intensity
+      if (intensity >= 1 && s % 2 === 1) {
+        const osc = this.ctx.createOscillator();
+        const env = this.ctx.createGain();
+        osc.type = "square";
+        osc.frequency.value = 6000;
+        env.gain.setValueAtTime(0.035, t);
+        env.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
+        osc.connect(env).connect(this.musicGain);
+        osc.start(t);
+        osc.stop(t + 0.05);
+      }
+      // tense arp at boss intensity
+      if (intensity >= 2 && s % 4 === 2) {
+        const osc = this.ctx.createOscillator();
+        const env = this.ctx.createGain();
+        osc.type = "sawtooth";
+        osc.frequency.value = 220 * Math.pow(2, (s % 16) / 24);
+        env.gain.setValueAtTime(0.05, t);
+        env.gain.exponentialRampToValueAtTime(0.001, t + stepDur * 3);
+        osc.connect(env).connect(this.musicGain);
+        osc.start(t);
+        osc.stop(t + stepDur * 3 + 0.02);
+      }
+      this.musicTimer = window.setTimeout(tick, stepDur * 1000);
+    };
+    tick();
+  }
+
+  stopMusic(): void {
+    if (this.musicTimer !== null) {
+      clearTimeout(this.musicTimer);
+      this.musicTimer = null;
+    }
+    this.musicGain?.disconnect();
+    this.musicGain = null;
+  }
+}
