@@ -30,6 +30,25 @@ export interface ProfileSave {
   runs: number;
 }
 
+/** Snapshot taken before the wave following a cleared boss. Local, profile-scoped. */
+export interface RunCheckpoint {
+  version: 1;
+  wave: number;
+  seed: number;
+  charId: string;
+  weaponId: string;
+  secondaryId: string | null;
+  secondaryAmmo: number;
+  secondarySelected: boolean;
+  hp: number;
+  maxHp: number;
+  score: number;
+  kills: number;
+  upgrades: Record<string, number>;
+  perks: string[];
+}
+
+const CHECKPOINT_PREFIX = "blockz2.checkpoint.";
 const PROFILES_KEY = "blockz2.profiles";
 const CURRENT_KEY = "blockz2.currentProfile";
 
@@ -80,6 +99,7 @@ export class Profiles {
   remove(id: string): void {
     this.list = this.list.filter((p) => p.id !== id);
     storage.remove("blockz2.save." + id);
+    storage.remove(CHECKPOINT_PREFIX + id);
     if (this.currentId === id) this.currentId = this.list[0]?.id ?? null;
     this.persist();
   }
@@ -106,4 +126,20 @@ export class Profiles {
   writeSave(id: string, save: ProfileSave): void {
     storage.set("blockz2.save." + id, save);
   }
+  readCheckpoint(id: string): RunCheckpoint | null {
+    const d = storage.get<RunCheckpoint | null>(CHECKPOINT_PREFIX + id, null);
+    if (!d || d.version !== 1 || !Number.isInteger(d.wave) || d.wave < 6 || (d.wave - 1) % 5 !== 0 ||
+        !Number.isInteger(d.seed) || !Number.isFinite(d.hp) || !Number.isFinite(d.maxHp) ||
+        d.hp <= 0 || d.hp > d.maxHp || d.maxHp > 1000 ||
+        !Number.isFinite(d.score) || !Number.isFinite(d.kills) ||
+        typeof d.charId !== "string" || typeof d.weaponId !== "string" ||
+        typeof d.upgrades !== "object" || !d.upgrades || !Array.isArray(d.perks)) return null;
+    return d;
+  }
+
+  writeCheckpoint(id: string, value: RunCheckpoint | null): void {
+    if (value) storage.set(CHECKPOINT_PREFIX + id, value);
+    else storage.remove(CHECKPOINT_PREFIX + id);
+  }
+
 }

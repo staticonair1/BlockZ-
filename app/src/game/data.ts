@@ -123,7 +123,7 @@ export const CHARACTERS: CharacterDef[] = [
 
 // ---------------------------------------------------------------- weapons
 
-export type WeaponSpecial = "none" | "flame" | "chain" | "lob" | "beam";
+export type WeaponSpecial = "none" | "flame" | "chain" | "lob" | "beam" | "curve" | "frost";
 
 export interface WeaponDef {
   id: string;
@@ -225,13 +225,28 @@ export const WEAPONS: WeaponDef[] = [
     color: "#ff2e88", tracer: "#ffb3d4", special: "beam",
     desc: "پرتویی که همه‌چیز را در مسیرش می‌برد.",
   },
+  {
+    id: "crescent", name: "CRESCENT", faName: "هلال بُرنده", rarity: "rare",
+    damage: 16, fireRate: 2.2, projectiles: 2, spread: 0.035, magSize: 10, reloadTime: 1.3,
+    bulletSpeed: 650, pierce: 2, aoe: 0, knockback: 100, price: 520,
+    color: "#b58cff", tracer: "#f0b5ff", special: "curve",
+    desc: "دو تیغهٔ خمیده در دو مسیر متفاوت حرکت می‌کنند و از دشمن‌ها می‌گذرند.",
+  },
+  {
+    id: "frost", name: "FROST PULSE", faName: "پالس یخی", rarity: "epic",
+    damage: 18, fireRate: 2.5, projectiles: 1, spread: 0.06, magSize: 11, reloadTime: 1.45,
+    bulletSpeed: 720, pierce: 1, aoe: 0, knockback: 75, price: 880,
+    color: "#67efff", tracer: "#b7fbff", special: "frost",
+    desc: "هر برخورد حرکت دشمن را موقتاً کند می‌کند؛ برای باز کردن راه فرار.",
+  },
+
 ];
 
 // ---------------------------------------------------------------- zombies
 
 export type ZombieKind =
   | "walker" | "runner" | "crawler" | "spitter"
-  | "brute" | "exploder" | "tank" | "summoner" | "ghost" | "boss";
+  | "brute" | "exploder" | "tank" | "summoner" | "ghost" | "stalker" | "warden" | "lurker" | "carrier" | "boss";
 
 export interface ZombieDef {
   kind: ZombieKind;
@@ -304,6 +319,30 @@ export const ZOMBIES: Record<ZombieKind, ZombieDef> = {
     coins: [3, 6], gemChance: 0.1, score: 45, minWave: 11, weight: (w) => 0.8 + w * 0.1,
     colors: { skin: "#cfe8e0", skinDark: "#93b8ae", cloth: "#3a4a48", eye: "#7dfff2" },
   },
+  stalker: {
+    kind: "stalker", faName: "کمین‌گر",
+    hp: 32, speed: 101, damage: 18, hitCooldown: 0.95, radius: 15,
+    coins: [3, 5], gemChance: 0.06, score: 26, minWave: 4, weight: (w) => 1.5 + w * 0.23,
+    colors: { skin: "#af658a", skinDark: "#6d335d", cloth: "#4b254e", eye: "#ffd4ee" },
+  },
+  warden: {
+    kind: "warden", faName: "پاسبان سرد",
+    hp: 86, speed: 51, damage: 13, hitCooldown: 1.05, radius: 22,
+    coins: [5, 8], gemChance: 0.12, score: 43, minWave: 7, weight: (w) => 1 + w * 0.13,
+    colors: { skin: "#82a4b9", skinDark: "#405b8a", cloth: "#293854", eye: "#94efff" },
+  },
+  lurker: {
+    kind: "lurker", faName: "خفتهٔ خاکستر",
+    hp: 32, speed: 117, damage: 15, hitCooldown: 0.94, radius: 15,
+    coins: [3, 5], gemChance: 0.065, score: 24, minWave: 2, weight: (w) => 2.5 + w * 0.145,
+    colors: { skin: "#a59b91", skinDark: "#655e68", cloth: "#4b4352", eye: "#ffd894" },
+  },
+  carrier: {
+    kind: "carrier", faName: "حاملِ چراغ",
+    hp: 74, speed: 49, damage: 10, hitCooldown: 1.18, radius: 20,
+    coins: [6, 9], gemChance: 0.14, score: 44, minWave: 4, weight: (w) => 1.45 + w * 0.13,
+    colors: { skin: "#8fb0a4", skinDark: "#436960", cloth: "#28443d", eye: "#b1fed4" },
+  },
   boss: {
     kind: "boss", faName: "باس",
     hp: 950, speed: 34, damage: 32, hitCooldown: 1.2, radius: 40,
@@ -338,31 +377,31 @@ export const BOSSES: BossDef[] = [
   {
     id: "gravos", faName: "گراوِس", title: "پادشاه گندیده",
     hp: 950, speed: 34, damage: 32, radius: 40, coins: 45, gems: 3, score: 300, attack: "burst",
-    desc: "موج‌های گلوله و احضار وفاداران",
+    desc: "تکان گمراه‌کننده؛ حلقهٔ شکسته یا بادبزن نامتقارن",
     colors: { skin: "#7a5fa8", skinDark: "#4e3a70", cloth: "#2a2136", eye: "#ff2e88", glow: "#ff2e88" },
   },
   {
     id: "brutus", faName: "بروتوس", title: "گاو نر زنجیربسته",
     hp: 1250, speed: 40, damage: 40, radius: 44, coins: 55, gems: 4, score: 380, attack: "charge",
-    desc: "یورش خردکننده + زمان حمله‌ای که پنجرهٔ ضربه است",
+    desc: "یورش قفل‌شده، هجوم دوم در فاز خشم، فرصت ضربه پس از توقف",
     colors: { skin: "#a85f5f", skinDark: "#703a3a", cloth: "#36212a", eye: "#ffb02e", glow: "#ffb02e" },
   },
   {
     id: "venom", faName: "ولنوما", title: "ملکهٔ زهر",
     hp: 1100, speed: 38, damage: 26, radius: 42, coins: 60, gems: 5, score: 420, attack: "venom",
-    desc: "چاه‌های سمی و سربازان اسپایتر",
+    desc: "گوی‌های سمی با دو زمان فرود و مسیرهای باز میان آن‌ها",
     colors: { skin: "#5fa84e", skinDark: "#38702c", cloth: "#1f3620", eye: "#b6ff4d", glow: "#b6ff4d" },
   },
   {
     id: "titan", faName: "تایتان", title: "غول ماشین‌ساز",
     hp: 1500, speed: 32, damage: 36, radius: 46, coins: 70, gems: 6, score: 500, attack: "beam",
-    desc: "پرتوی لیزری که مسیرش را می‌سوزاند",
+    desc: "پرتوی ثابت یا دوشاخه؛ موانع جلوی پرتو را می‌گیرند",
     colors: { skin: "#5f7a94", skinDark: "#3a4e66", cloth: "#1c2630", eye: "#4dd2ff", glow: "#4dd2ff" },
   },
   {
     id: "necro", faName: "نکرو", title: "کاهن مرگ",
     hp: 1350, speed: 36, damage: 30, radius: 42, coins: 80, gems: 8, score: 600, attack: "necro",
-    desc: "سپر جادویی و ارتش احضارشده",
+    desc: "سپر پیوندی با پاسبان شکننده؛ کشتن پاسبان سپر را می‌شکند",
     colors: { skin: "#4e6e8a", skinDark: "#2c4a66", cloth: "#141e2e", eye: "#7de3ff", glow: "#7de3ff" },
   },
 ];
@@ -443,6 +482,29 @@ export const MAPS: MapDef[] = [
     lightColor: "rgba(200,160,255,0.10)",
     obstacles: OBS_SETS[3],
   },
+  {
+    id: "foundry", faName: "ریخته‌گری قرمز", faSub: "Red Foundry",
+    floor: "#1d1011", grid: "rgba(255,123,78,0.07)", wall: "#643228", wallGlow: "rgba(255,102,63,0.37)",
+    decoColors: ["#48251d", "#32181d", "#2f2023", "#5a3024"],
+    obstacleColor: "#432520", obstacleTop: "#724035", lightColor: "rgba(255,123,78,0.11)",
+    obstacles: [
+      { x: 420, y: 460, w: 730, h: 115 }, { x: 1460, y: 1240, w: 730, h: 115 },
+      { x: 1820, y: 310, w: 135, h: 585 }, { x: 640, y: 905, w: 135, h: 555 },
+      { x: 1215, y: 870, w: 110, h: 110 }, { x: 250, y: 1220, w: 135, h: 110 },
+    ],
+  },
+  {
+    id: "harbor", faName: "بندر مه‌آلود", faSub: "Fog Harbor",
+    floor: "#10191f", grid: "rgba(133,222,215,0.09)", wall: "#2b4952", wallGlow: "rgba(141,214,209,0.3)",
+    decoColors: ["#20353a", "#324147", "#223942", "#2b4d46"],
+    obstacleColor: "#324049", obstacleTop: "#546269", lightColor: "rgba(141,219,207,0.11)",
+    obstacles: [
+      { x: 410, y: 320, w: 620, h: 110 }, { x: 1080, y: 635, w: 540, h: 100 },
+      { x: 1450, y: 1150, w: 680, h: 110 }, { x: 2250, y: 590, w: 100, h: 540 },
+      { x: 440, y: 925, w: 105, h: 590 }, { x: 1010, y: 1375, w: 230, h: 90 },
+    ],
+  },
+
 ];
 
 // ---------------------------------------------------------------- in-run upgrades
@@ -461,12 +523,12 @@ export const UPGRADES: UpgradeDef[] = [
   { id: "dmg",     faName: "آسیب ×",      icon: "DMG", desc: "آسیب همه سلاح‌ها +۱۵٪",        max: 8, baseCost: 60,  costMul: 1.55 },
   { id: "rate",    faName: "سرعت شلیک",   icon: "RPM", desc: "سرعت شلیک +۱۲٪",               max: 8, baseCost: 70,  costMul: 1.55 },
   { id: "speed",   faName: "چابکی",       icon: "SPD", desc: "سرعت حرکت +۸٪",                max: 5, baseCost: 50,  costMul: 1.6 },
-  { id: "hp",      faName: "جان سخت",     icon: "HP",  desc: "حداکثر جان +۲۵ و التیام کامل", max: 5, baseCost: 80,  costMul: 1.7 },
+  { id: "hp",      faName: "جان سخت",     icon: "HP",  desc: "حداکثر جان +۲۵ و ۱۵ جان فعلی", max: 5, baseCost: 80,  costMul: 1.7 },
   { id: "magnet",  faName: "مغناطیس",     icon: "MAG", desc: "جذابیت غنائم +۴۰٪",            max: 4, baseCost: 55,  costMul: 1.7 },
   { id: "multi",   faName: "چندتیر",      icon: "+1",  desc: "یک گلوله اضافه به هر شلیک",    max: 3, baseCost: 240, costMul: 2.1 },
   { id: "crit",    faName: "ضربهٔ بحرانی", icon: "CRT", desc: "+۷٪ شانس ضربه دولبر (۲.۲×)",   max: 5, baseCost: 120, costMul: 1.75 },
   { id: "pierce",  faName: "نفوذ",        icon: "PRC", desc: "گلوله‌ها +۱ نفوذ",             max: 3, baseCost: 150, costMul: 1.9 },
-  { id: "regen",   faName: "ترمیم",       icon: "RGN", desc: "بازسازی +۰.۸ جان/ثانیه",       max: 4, baseCost: 130, costMul: 1.8 },
+  { id: "regen",   faName: "ترمیم",       icon: "RGN", desc: "پس از ۶ ثانیه بدون آسیب، +۰.۳۵ جان/ثانیه",       max: 4, baseCost: 130, costMul: 1.8 },
   { id: "dash",    faName: "دش سریع",     icon: "DSH", desc: "کول‌داون دش −۱۰٪",             max: 4, baseCost: 100, costMul: 1.7 },
 ];
 
@@ -485,7 +547,7 @@ export interface PerkDef {
 }
 
 export const PERKS: PerkDef[] = [
-  { id: "vampire",  faName: "خون‌آشام",   icon: "🩸", desc: "هر کشتار ۱.۵ جان برمی‌گرداند" },
+  { id: "vampire",  faName: "خون‌آشام",   icon: "🩸", desc: "هر کشتار ۰.۳ جان برمی‌گرداند" },
   { id: "merchant", faName: "تاجر",      icon: "🪙", desc: "سکهٔ زامبی‌ها +۲۵٪" },
   { id: "feet",     faName: "پاهای سبک", icon: "👟", desc: "سرعت حرکت +۱۰٪" },
   { id: "thorns",   faName: "خارها",     icon: "🌵", desc: "مهاجمان ۱۲ آسیب می‌گیرند" },
@@ -517,9 +579,11 @@ export const TALENTS: TalentDef[] = [
   { id: "t_rate",   branch: "offense", faName: "ماشهٔ سریع", icon: "⚡", desc: "سرعت شلیک +۳٪ در هر سطح",       max: 5, per: 3 },
   { id: "t_hp",     branch: "defense", faName: "بدن آهنی",   icon: "❤️", desc: "حداکثر جان +۶ در هر سطح",        max: 5, per: 6 },
   { id: "t_armor",  branch: "defense", faName: "زره",        icon: "🛡️", desc: "کاهش آسیب ورودی +۲٪ در هر سطح",  max: 5, per: 2 },
-  { id: "t_regen",  branch: "defense", faName: "جان‌بخش",    icon: "💚", desc: "بازسازی ۰.۲۵ جان/ثانیه در هر سطح", max: 4, per: 0.25 },
+  { id: "t_regen",  branch: "defense", faName: "جان‌بخش",    icon: "💚", desc: "پس از ۶ ثانیه بدون آسیب، +۰.۱۲ جان/ثانیه", max: 4, per: 0.12 },
   { id: "t_coin",   branch: "utility", faName: "دست طلایی",  icon: "🪙", desc: "سکهٔ بیشتر +۸٪ در هر سطح",       max: 5, per: 8 },
   { id: "t_xp",     branch: "utility", faName: "ذهن تیز",    icon: "🧠", desc: "تجربهٔ بیشتر +۱۰٪ در هر سطح",    max: 5, per: 10 },
+  { id: "t_dashcast", branch: "offense", faName: "هجوم دقیق", icon: "↗", desc: "آسیب شلیک نخست بعد از دش +۱۰٪ در هر سطح", max: 4, per: 10 },
+  { id: "t_triage", branch: "utility", faName: "امدادگر", icon: "✚", desc: "کیت سلامت و درمان فروشگاه +۳ جان در هر سطح", max: 4, per: 3 },
   { id: "t_dash",   branch: "utility", faName: "باد",        icon: "💨", desc: "کول‌داون دش −۴٪ در هر سطح",      max: 4, per: 4 },
 ];
 
@@ -540,7 +604,7 @@ export function xpNeed(level: number): number {
 export function waveScale(wave: number): { hpMul: number; speedMul: number } {
   return {
     hpMul: 1 + (wave - 1) * 0.15 + Math.pow(Math.max(0, wave - 6), 1.35) * 0.05,
-    speedMul: Math.min(1.45, 1 + (wave - 1) * 0.022),
+    speedMul: Math.min(1.54, 1 + (wave - 1) * 0.027),
   };
 }
 
@@ -565,7 +629,7 @@ export function bossForWave(wave: number): BossDef {
 
 /** Total zombies in a wave (boss waves add the boss on top). */
 export function waveSize(wave: number): number {
-  return Math.min(95, 8 + wave * 5);
+  return Math.min(146, 12 + wave * 9);
 }
 
 /** Stage = block of 5 waves; map cycles per stage. */
@@ -574,5 +638,6 @@ export function stageForWave(wave: number): number {
 }
 
 export function mapForStage(stage: number): MapDef {
-  return MAPS[(stage - 1) % MAPS.length];
+  const order = [0, 4, 1, 5, 2, 3];
+  return MAPS[order[(stage - 1) % order.length]];
 }

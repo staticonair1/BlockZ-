@@ -1,24 +1,30 @@
 /**
  * render.ts — all canvas drawing for BlockZ II: world, entities, HUD and every screen.
- * NFT-card aesthetic: dark glass panels, rarity-gradient borders, neon glow.
+ * Industrial Eclipse: warm emergency signal, rough violet steel, local combat tells.
  */
 
 import {
-  CHARACTERS, WEAPONS, UPGRADES, TALENTS, TALENT_BRANCH_META, RARITY_META,
+  MAPS, CHARACTERS, WEAPONS, UPGRADES, TALENTS, TALENT_BRANCH_META, RARITY_META,
   type CharacterDef, type WeaponDef, type UpgradeDef, type TalentDef,
   upgradeCost, isBossWave, bossForWave, xpNeed,
 } from "./data";
 import {
-  drawHumanoid, drawMuzzle, drawCoin, drawGem, drawMedkit, drawCrate, drawBullet,
+  survivalPanorama, drawSurvivalInfected, drawHumanoid, drawEclipseBoss, type EclipsePose, drawMuzzle, drawCoin, drawGem, drawMedkit, drawCrate, drawBullet,
   drawXpOrb, drawNuke, drawVacuum, drawDoubler, drawGrenade, drawBeamFx, shadow, block,
 } from "./sprites";
 import type { Game } from "./game";
 
-const BG = "#0b0e12";
-const PANEL = "#12161d";
-const PANEL_EDGE = "#232c38";
-const INK = "#e8eef4";
-const INK_DIM = "#8b98a8";
+const BG = "#0e0a15";
+const PANEL = "#191321";
+const PANEL_EDGE = "#665171";
+const INK = "#f3ebf2";
+const INK_DIM = "#c2afc8";
+const AMBER = "#ffd181";
+const TEAL = "#8ae3d8";
+const ALERT = "#ff8c91";
+const HUD_VIOLET = "#ddc1ff";
+const PANEL_LINE = "#a185a6";
+const faDigits = (n: number | string): string => String(n).replace(/[0-9]/g, c => "۰۱۲۳۴۵۶۷۸۹"[Number(c)]);
 
 interface Btn { x: number; y: number; w: number; h: number; onTap: () => void }
 
@@ -32,17 +38,22 @@ function rr(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: n
   ctx.closePath();
 }
 
-function panel(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, alpha = 0.92): void {
+function platePath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, cut: number): void {
+  const d = Math.max(0, Math.min(cut, w / 4, h / 4));
+  ctx.beginPath(); ctx.moveTo(x + d, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + h - d);
+  ctx.lineTo(x + w - d, y + h); ctx.lineTo(x, y + h); ctx.lineTo(x, y + d); ctx.closePath();
+}
+function panel(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, alpha = 0.94): void {
   ctx.save();
-  ctx.globalAlpha = alpha;
+  ctx.globalAlpha *= alpha;
   ctx.fillStyle = PANEL;
-  rr(ctx, x, y, w, h, 14);
-  ctx.fill();
-  ctx.restore();
-  ctx.strokeStyle = PANEL_EDGE;
-  ctx.lineWidth = 1.5;
-  rr(ctx, x, y, w, h, 14);
+  platePath(ctx, x, y, w, h, 9); ctx.fill();
+  ctx.strokeStyle = PANEL_EDGE; ctx.lineWidth = 1;
   ctx.stroke();
+  ctx.strokeStyle = PANEL_LINE;
+  ctx.globalAlpha *= 0.63;
+  ctx.beginPath(); ctx.moveTo(x + 9, y + 1); ctx.lineTo(x + Math.min(w * 0.28, 38), y + 1); ctx.stroke();
+  ctx.restore();
 }
 
 function txt(ctx: CanvasRenderingContext2D, s: string, x: number, y: number,
@@ -52,7 +63,7 @@ function txt(ctx: CanvasRenderingContext2D, s: string, x: number, y: number,
   ctx.font = `${weight} ${size}px ${font}`;
   ctx.textAlign = align;
   ctx.textBaseline = "middle";
-  ctx.fillText(s, x, y);
+  ctx.fillText(/[؀-ۿ]/.test(s) ? faDigits(s) : s, x, y);
 }
 
 function bar(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number,
@@ -73,23 +84,27 @@ function button(ctx: CanvasRenderingContext2D, btns: Btn[], g: Game,
                 label: string, onTap: () => void, opts: { primary?: boolean; disabled?: boolean; small?: boolean; accent?: string } = {}): void {
   const { primary = false, disabled = false } = opts;
   ctx.save();
-  ctx.globalAlpha = disabled ? 0.45 : 1;
+  ctx.globalAlpha = disabled ? 0.60 : 1;
   const grad = ctx.createLinearGradient(x, y, x, y + h);
   if (primary) {
-    grad.addColorStop(0, opts.accent ?? "#35e0b0");
-    grad.addColorStop(1, shadeHex(opts.accent ?? "#35e0b0", -60));
+    grad.addColorStop(0, opts.accent ?? AMBER);
+    grad.addColorStop(1, shadeHex(opts.accent ?? AMBER, -60));
   } else {
-    grad.addColorStop(0, "#1c2530");
-    grad.addColorStop(1, "#141b24");
+    grad.addColorStop(0, "#2c2138");
+    grad.addColorStop(1, "#1d1728");
   }
   ctx.fillStyle = grad;
-  rr(ctx, x, y, w, h, 12);
+  platePath(ctx, x, y, w, h, 8);
   ctx.fill();
-  ctx.strokeStyle = primary ? "rgba(255,255,255,0.35)" : PANEL_EDGE;
-  ctx.lineWidth = 1.5;
-  rr(ctx, x, y, w, h, 12);
-  ctx.stroke();
-  txt(ctx, label, x + w / 2, y + h / 2 + 1, opts.small ? 13 : 16, primary ? "#06251c" : INK, "center", 700);
+  ctx.strokeStyle = primary ? "#ffe4b2" : PANEL_EDGE; ctx.lineWidth = 1.25; ctx.stroke();
+  if (primary) {
+    ctx.fillStyle = "rgba(45,28,21,0.46)";
+    for (let i = 0; i < 3; i++) ctx.fillRect(x + 8 + 4 * i, y + h - 7, 2, 3);
+  }
+  ctx.font = `700 ${opts.small ? 13 : 16}px system-ui, sans-serif`;
+  ctx.fillStyle = primary ? "#211529" : INK;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(faDigits(label), x + w / 2, y + h / 2 + 1, Math.max(12, w - 12));
   ctx.restore();
   if (!disabled) btns.push({ x, y, w, h, onTap });
   else btns.push({ x, y, w, h, onTap: () => g.audio.sfx("empty") });
@@ -130,6 +145,12 @@ export function render(ctx: CanvasRenderingContext2D, g: Game, dt: number): void
   ctx.fillStyle = BG;
   ctx.fillRect(0, 0, W, H);
 
+  if (g.state === "title") {
+    const field = g.input.profileField;
+    if (field && !field.hidden) { field.blur(); field.hidden = true; }
+    viewState(g); renderSurvivalTitle(ctx, g, btns, W, H); return;
+  }
+
   let sx = 0, sy = 0;
   if (g.shakeT > 0) {
     sx = (Math.random() - 0.5) * g.shakeMag;
@@ -144,21 +165,25 @@ export function render(ctx: CanvasRenderingContext2D, g: Game, dt: number): void
   // permanent soft vignette for depth
   const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.42, W / 2, H / 2, Math.max(W, H) * 0.78);
   vg.addColorStop(0, "rgba(0,0,0,0)");
-  vg.addColorStop(1, "rgba(0,0,0,0.42)");
+  vg.addColorStop(1, "rgba(12,5,19,0.32)");
   ctx.fillStyle = vg;
   ctx.fillRect(0, 0, W, H);
 
-  switch (g.state) {
+  const mobile = useCompactLayout(g, W, H);
+  if (!mobile || g.state !== "profileNew") {
+    if (g.input.profileField && !g.input.profileField.hidden) { g.input.profileField.blur(); g.input.profileField.hidden = true; }
+  }
+  if (mobile) renderCompact(ctx, g, btns, W, H);
+  else switch (g.state) {
     case "profile": renderProfile(ctx, g, btns, W, H); break;
     case "profileNew": renderProfileNew(ctx, g, btns, W, H); break;
-    case "title": renderTitle(ctx, g, btns, W, H); break;
     case "select": renderSelect(ctx, g, btns, W, H); break;
     case "arsenal": renderArsenal(ctx, g, btns, W, H); break;
     case "talents": renderTalents(ctx, g, btns, W, H); break;
     case "playing": renderHUD(ctx, g, btns, W, H); break;
-    case "perk": renderHUD(ctx, g, btns, W, H); renderPerk(ctx, g, btns, W, H); break;
-    case "shop": renderHUD(ctx, g, btns, W, H); renderShop(ctx, g, btns, W, H); break;
-    case "paused": renderHUD(ctx, g, btns, W, H); renderPaused(ctx, g, btns, W, H); break;
+    case "perk": renderPerk(ctx, g, btns, W, H); break;
+    case "shop": renderCompact(ctx, g, btns, W, H); break;
+    case "paused": renderPaused(ctx, g, btns, W, H); break;
     case "gameover": renderGameover(ctx, g, btns, W, H); break;
   }
 
@@ -171,59 +196,155 @@ export function render(ctx: CanvasRenderingContext2D, g: Game, dt: number): void
 
 // ================================================================ world
 
+const floorTiles = new WeakMap<CanvasRenderingContext2D, CanvasPattern>();
+function floorTile(ctx: CanvasRenderingContext2D): CanvasPattern | undefined {
+  const cached = floorTiles.get(ctx);
+  if (cached) return cached;
+  const tile = document.createElement("canvas");
+  tile.width = tile.height = 192;
+  const t = tile.getContext("2d");
+  if (!t) return;
+  let seed = 0x23f011b9;
+  const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  for (let i = 0; i < 450; i++) {
+    t.fillStyle = i % 4 ? "rgba(187,151,202,.065)" : "rgba(8,5,14,.32)";
+    t.fillRect(rand() * 192, rand() * 192, 1 + rand() * 4, 1 + rand() * 2);
+  }
+  t.strokeStyle = "rgba(173,138,182,0.105)";
+  t.beginPath(); t.moveTo(1, 0); t.lineTo(1, 192); t.moveTo(0, 1); t.lineTo(192, 1); t.stroke();
+  t.strokeStyle = "rgba(5,3,7,0.32)";
+  t.beginPath(); t.rect(3, 3, 187, 187); t.stroke();
+  for (const [x, y] of [[8, 8], [183, 8], [8, 183], [183, 183]]) {
+    t.fillStyle = "#0e0a17"; t.fillRect(x, y, 4, 4);
+    t.fillStyle = "#6b536d"; t.fillRect(x, y, 2, 1);
+  }
+  const p = ctx.createPattern(tile, "repeat");
+  if (p) floorTiles.set(ctx, p);
+  return p || undefined;
+}
+
 function renderWorld(ctx: CanvasRenderingContext2D, g: Game): void {
-  const { w, h } = g.arenaSize();
-  const m = g.map;
-  ctx.fillStyle = m.floor;
-  ctx.fillRect(0, 0, w, h);
+  const { w, h } = g.arenaSize(), m = g.map;
+  const id = m.id;
+  const worlds: Record<string, [string, string, string]> = {
+    city: ["#201724", "#3c2946", "#42354c"], forest: ["#1a2222", "#2c4151", "#39464a"],
+    desert: ["#2b2228", "#503b43", "#524047"], lab: ["#1d1b30", "#49395e", "#463d63"],
+    foundry: ["#2b1923", "#5a343a", "#533840"], harbor: ["#16262d", "#2e445d", "#344956"],
+  };
+  const world = worlds[id] || worlds.city;
+  const x = Math.max(0, g.camX - 18), y = Math.max(0, g.camY - 18);
+  const vw = Math.min(w - x, window.innerWidth + 36), vh = Math.min(h - y, window.innerHeight + 36);
+  ctx.fillStyle = world[0]; ctx.fillRect(x, y, vw, vh);
+  const atmosphere = ctx.createLinearGradient(0, 0, w, h);
+  atmosphere.addColorStop(0, world[1]); atmosphere.addColorStop(0.57, "rgba(38,25,48,.26)");
+  atmosphere.addColorStop(1, "rgba(16,12,23,.64)");
+  ctx.fillStyle = atmosphere; ctx.fillRect(x, y, vw, vh);
+  const tile = floorTile(ctx);
+  if (tile) { ctx.fillStyle = tile; ctx.fillRect(x, y, vw, vh); }
 
-  // grid
-  ctx.strokeStyle = m.grid;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let x = 0; x <= w; x += 100) { ctx.moveTo(x, 0); ctx.lineTo(x, h); }
-  for (let y = 0; y <= h; y += 100) { ctx.moveTo(0, y); ctx.lineTo(w, y); }
-  ctx.stroke();
-
-  // decorative voxel blocks
+  // Transit marks, drain strips, scuffs from the broken city infrastructure.
+  ctx.strokeStyle = "rgba(230,176,120,.14)"; ctx.lineWidth = 2;
+  for (let zx = Math.floor(x / 384) * 384; zx < x + vw; zx += 384) {
+    ctx.beginPath(); ctx.moveTo(zx + 176, y); ctx.lineTo(zx + 176, y + vh); ctx.stroke();
+    ctx.fillStyle = "rgba(6,5,12,.32)"; ctx.fillRect(zx + 183, y, 5, vh);
+  }
+  for (let zy = Math.floor(y / 384) * 384; zy < y + vh; zy += 384) {
+    const pos = zy + 180;
+    ctx.fillStyle = "rgba(10,8,17,.50)"; ctx.fillRect(x, pos, vw, 12);
+    ctx.fillStyle = "rgba(158,131,160,.13)";
+    for (let zx = Math.floor(x / 14) * 14; zx < x + vw; zx += 14) ctx.fillRect(zx, pos + 2, 3, 7);
+  }
   for (const b of g.bgBlocks) {
-    ctx.fillStyle = b.c;
-    if (b.k) {
-      // tall decoration: pillar / tree / rock column
-      ctx.fillRect(b.x, b.y, b.s * 0.7, b.s * 1.8);
-      ctx.fillStyle = "rgba(255,255,255,0.05)";
-      ctx.fillRect(b.x, b.y, b.s * 0.7, b.s * 0.3);
-      ctx.fillStyle = "rgba(0,0,0,0.25)";
-      ctx.fillRect(b.x, b.y + b.s * 1.5, b.s * 0.7, b.s * 0.3);
-    } else {
-      ctx.fillRect(b.x, b.y, b.s, b.s * 0.6);
-      ctx.fillStyle = "rgba(255,255,255,0.03)";
-      ctx.fillRect(b.x, b.y, b.s, b.s * 0.14);
+    if (b.x + b.s < x - 30 || b.x > x + vw + 30 || b.y + b.s < y - 30 || b.y > y + vh + 30) continue;
+    // Small low-contrast surface inlays are decoration, not collision geometry.
+    ctx.fillStyle = "rgba(12,9,18,.38)";
+    ctx.fillRect(b.x, b.y, b.s, Math.max(3, b.s * 0.13));
+    ctx.fillStyle = b.k ? "rgba(249,194,129,.21)" : "rgba(173,141,196,.23)";
+    ctx.fillRect(b.x, b.y - 1, b.s * 0.48, 1.3);
+  }
+
+  for (const [i, o] of g.obstacles.entries()) {
+    if (o.x + o.w < x - 170 || o.x > x + vw + 170 || o.y + o.h < y - 170 || o.y > y + vh + 170) continue;
+    const warm = i % 2 === 0;
+    ctx.fillStyle = "rgba(11,7,18,.60)"; ctx.fillRect(o.x + 8, o.y + 11, o.w, o.h);
+    ctx.fillStyle = "rgba(18,11,26,.36)"; ctx.fillRect(o.x + 16, o.y + 20, o.w, o.h);
+    block(ctx, o.x, o.y, o.w, o.h, world[2]);
+    ctx.fillStyle = "#24192f"; ctx.fillRect(o.x + 5, o.y + 6, o.w - 10, o.h - 12);
+    ctx.strokeStyle = "#795976"; ctx.lineWidth = 1; ctx.strokeRect(o.x + 1, o.y + 1, o.w - 2, o.h - 2);
+    ctx.save(); ctx.beginPath(); ctx.rect(o.x + 7, o.y + 4, o.w - 14, 8); ctx.clip();
+    ctx.fillStyle = warm ? "#af774e" : "#726987";
+    for (let p = -8; p < o.w; p += 17) {
+      ctx.beginPath(); ctx.moveTo(o.x + p, o.y + 4); ctx.lineTo(o.x + p + 8, o.y + 4);
+      ctx.lineTo(o.x + p + 2, o.y + 12); ctx.lineTo(o.x + p - 6, o.y + 12); ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+    // Two recessed status lamps reinforce silhouette without false gameplay cues.
+    for (const offset of [11, o.w - 19]) {
+      ctx.fillStyle = "#130e18"; ctx.fillRect(o.x + offset - 2, o.y + o.h - 9, 12, 6);
+      ctx.fillStyle = warm ? "#ffae6c" : "#b7a8e8"; ctx.fillRect(o.x + offset, o.y + o.h - 8, 8, 3);
+    }
+    if (warm) {
+      const fx = o.x + o.w * 0.5, fy = o.y + o.h;
+      const light = ctx.createRadialGradient(fx, fy, 4, fx, fy, 102);
+      light.addColorStop(0, "rgba(248,156,78,.17)"); light.addColorStop(1, "rgba(248,156,78,0)");
+      ctx.fillStyle = light; ctx.fillRect(fx - 102, fy, 204, 102);
     }
   }
-
-  // obstacles (buildings / rocks / ruins)
-  for (const o of g.obstacles) {
-    ctx.fillStyle = "rgba(0,0,0,0.3)";
-    ctx.fillRect(o.x + 6, o.y + 8, o.w, o.h);
-    block(ctx, o.x, o.y, o.w, o.h, m.obstacleColor);
-    ctx.fillStyle = m.obstacleTop;
-    ctx.fillRect(o.x, o.y, o.w, Math.min(12, o.h * 0.25));
-    ctx.strokeStyle = "rgba(0,0,0,0.35)";
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(o.x, o.y, o.w, o.h);
-  }
-
-  // walls
-  ctx.strokeStyle = m.wall;
-  ctx.lineWidth = 8;
-  ctx.strokeRect(4, 4, w - 8, h - 8);
-  ctx.strokeStyle = m.wallGlow;
-  ctx.lineWidth = 2;
-  ctx.strokeRect(4, 4, w - 8, h - 8);
+  ctx.strokeStyle = "#5e4257"; ctx.lineWidth = 8; ctx.strokeRect(4, 4, w - 8, h - 8);
+  ctx.strokeStyle = "#bd885f"; ctx.lineWidth = 1.5; ctx.strokeRect(10, 10, w - 20, h - 20);
 }
 
 // ================================================================ entities
+
+/** These decals belong to real optional world objects, never targets or warnings. */
+function drawFieldObject(ctx: CanvasRenderingContext2D,g: Game): void {
+  const f=g.fieldObjective;
+  if(!f || f.state!=="active") return;
+  const color=f.kind==="cache"?AMBER:f.contested?"#f7a491":"#91eac8";
+  ctx.save();ctx.translate(f.x,f.y);
+  const halo=ctx.createRadialGradient(0,0,4,0,0,f.radius*.76);
+  halo.addColorStop(0,color+"4e");halo.addColorStop(1,color+"00");
+  ctx.fillStyle=halo;ctx.fillRect(-f.radius,-f.radius,f.radius*2,f.radius*2);
+  if(f.kind==="cache"){
+    shadow(ctx,0,7,18,.5);
+    ctx.fillStyle="#594137";ctx.fillRect(-17,-14,34,21);
+    ctx.fillStyle="#9f6744";ctx.fillRect(-18,-16,36,7);
+    ctx.strokeStyle=color;ctx.lineWidth=1.5;ctx.strokeRect(-17,-14,34,21);
+    ctx.fillStyle=color;ctx.fillRect(-3,-8,6,8);ctx.fillRect(-12,1,6,2);ctx.fillRect(6,1,6,2);
+  }else{
+    shadow(ctx,0,9,21,.5);
+    ctx.fillStyle="#304946";ctx.fillRect(-17,-12,34,21);
+    ctx.fillStyle="#27343f";ctx.fillRect(-10,-34,20,34);
+    ctx.strokeStyle=color;ctx.lineWidth=1.8;ctx.strokeRect(-10,-34,20,34);
+    ctx.fillStyle=color;ctx.fillRect(-5,-28,10,11);
+    ctx.fillRect(-22,-7,7,3);ctx.fillRect(15,-7,7,3);
+  }
+  ctx.restore();
+}
+
+function renderFieldHud(ctx: CanvasRenderingContext2D,g: Game,r: Rect,y: number): void {
+  const f=g.fieldObjective;if(!f)return;
+  const active=f.state==="active", reward=f.state==="completed";
+  const color=reward?"#a4f5c2":!active?"#d5a5a9":f.contested?"#ffafa3":f.kind==="cache"?AMBER:TEAL;
+  const w=Math.min(r.w-12, r.w<380?244:277), x=r.x+(r.w-w)/2;
+  const offX=f.x-g.camX,offY=f.y-g.camY;
+  const out=active&&(offX<r.x+16||offX>r.x+r.w-16||offY<y+43||offY>r.y+r.h-60);
+  panel(ctx,x,y,w,active?37:30,0.93);
+  const label=active?(f.kind==="relay"?(f.contested?"اول اطرافش را پاک کن":"کنار ایستگاه بمان"):"به صندوق نزدیک شو"):reward?`+ ${f.reward} سکه`:"فرصت تمام شد";
+  txt(ctx,ellipsize(ctx,f.label,w-43,11),x+w-11,y+10,11,color,"right",800);
+  txt(ctx,ellipsize(ctx,label,w-(active?90:43),10),x+w-11,y+23,10,INK_DIM,"right",700);
+  if(active)txt(ctx,`تا ${Math.ceil(f.remaining)} ثانیه`,x+29,y+11,9,INK_DIM,"left",700);
+  if(active)txt(ctx,`+${faDigits(f.reward)} سکه`,x+29,y+23,9,color,"left",700);
+  if(active)bar(ctx,x+9,y+30,w-18,3,f.kind==="relay"?f.progress/f.required:f.remaining/f.duration,color,"#393042");
+  if(out){
+    const angle=Math.atan2(f.y-g.py,f.x-g.px);
+    ctx.save();ctx.translate(x+19,y+13);ctx.rotate(angle);
+    ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();
+    ctx.moveTo(-5,-4);ctx.lineTo(1,0);ctx.lineTo(-5,4);ctx.moveTo(0,-4);ctx.lineTo(6,0);ctx.lineTo(0,4);ctx.stroke();ctx.restore();
+  }else{
+    ctx.fillStyle=color;ctx.fillRect(x+15,y+9,8,8);
+  }
+}
 
 function renderEntities(ctx: CanvasRenderingContext2D, g: Game): void {
   // damage zones under everything
@@ -244,6 +365,8 @@ function renderEntities(ctx: CanvasRenderingContext2D, g: Game): void {
     ctx.stroke();
     ctx.restore();
   }
+
+  drawFieldObject(ctx, g);
 
   // pickups
   for (const p of g.pickups) {
@@ -270,11 +393,17 @@ function renderEntities(ctx: CanvasRenderingContext2D, g: Game): void {
     ctx.save();
     ctx.translate(z.x, z.y);
     if (z.spawnT > 0) {
-      ctx.globalAlpha = 1 - z.spawnT / 0.6;
-      ctx.translate(0, -z.spawnT * 30);
+      ctx.globalAlpha = Math.max(0.20, Math.min(1, 1 - z.spawnT / (z.boss ? 1 : 0.75)));
+      ctx.translate(0, -z.spawnT * 20);
     }
     const aimA = Math.atan2(g.py - z.y, g.px - z.x);
-    drawHumanoid(ctx, {
+    if (z.boss) {
+      drawEclipseBoss(ctx, { kind: z.boss.attack, palette: z.boss.colors, pose: z.bossPose as EclipsePose,
+        poseTime: z.poseT, phase: g.time + z.phase * 0.18, aim: z.bossPose && z.bossPose !== "idle" ? z.angle : aimA,
+        scale: Math.max(0.9, scale * 0.70), hurt: z.flash, shielded: z.shieldUp, enraged: z.bossEnraged });
+    } else if (z.kind === "lurker" || z.kind === "carrier") {
+      drawSurvivalInfected(ctx,z.kind,scale,aimA,z.phase,z.mode,z.ritualPulse,z.flash);
+    } else drawHumanoid(ctx, {
       colors: {
         skin: z.def.colors.skin, skinDark: z.def.colors.skinDark,
         suit: z.def.colors.cloth, suitDark: z.def.colors.skinDark,
@@ -287,50 +416,34 @@ function renderEntities(ctx: CanvasRenderingContext2D, g: Game): void {
       hurt: z.flash,
       scale,
       zombie: true,
-      bigArms: z.kind === "brute" || z.kind === "boss" || z.kind === "tank",
+      bigArms: z.kind === "brute" || z.kind === "tank" || z.kind === "warden",
       crawler: z.kind === "crawler",
-      glow: z.boss ? z.boss.colors.glow : z.elite ? "#ffd24d" : undefined,
+      glow: z.elite ? AMBER : undefined,
       alpha: z.kind === "ghost" ? 0.55 : undefined,
     });
+    if (z.wardT > 0 && !z.boss) {
+      ctx.fillStyle="#a5debc";
+      ctx.fillRect(-10,-19,4,2);ctx.fillRect(6,-19,4,2);
+    }
+    if (z.anchorOwner) {
+      // The marked anchor is a tangible summoned enemy, not an aiming guide.
+      ctx.strokeStyle = "#b8ecfc"; ctx.lineWidth = 2;
+      ctx.strokeRect(-6, -29, 12, 8);
+      ctx.fillStyle = "#c8f6ff"; ctx.fillRect(-2, -28, 4, 6);
+    }
     ctx.restore();
 
-    // exploder fuse warning ring
-    if (z.kind === "exploder" && z.fuseT > 0) {
-      ctx.strokeStyle = `rgba(255,46,46,${0.5 + Math.sin(g.time * 30) * 0.3})`;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(z.x, z.y, z.fuseT / 0.5 * 105, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    // necro shield ring
-    if (z.boss?.attack === "necro" && z.shieldUp) {
-      ctx.strokeStyle = `rgba(125,227,255,${0.55 + Math.sin(g.time * 6) * 0.2})`;
-      ctx.lineWidth = 3.5;
-      ctx.beginPath();
-      ctx.arc(z.x, z.y - 14, z.def.radius + 18, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    // boss telegraphs
-    if (z.boss?.attack === "charge" && z.mode === 1) {
+    if (!z.boss && (z.fuseT > 0 || z.warningT > 0)) {
       ctx.save();
-      ctx.strokeStyle = "rgba(255,176,46,0.5)";
-      ctx.lineWidth = 5;
-      ctx.setLineDash([14, 10]);
-      ctx.beginPath();
-      ctx.moveTo(z.x, z.y);
-      ctx.lineTo(z.x + Math.cos(z.angle) * 700, z.y + Math.sin(z.angle) * 700);
-      ctx.stroke();
-      ctx.restore();
-    }
-    if (z.boss?.attack === "beam" && z.mode === 1) {
-      ctx.save();
-      ctx.strokeStyle = "rgba(77,210,255,0.4)";
-      ctx.lineWidth = 3;
-      ctx.setLineDash([10, 8]);
-      ctx.beginPath();
-      ctx.moveTo(z.x, z.y - 14);
-      ctx.lineTo(z.x + Math.cos(z.angle) * 1100, z.y - 14 + Math.sin(z.angle) * 1100);
-      ctx.stroke();
+      const fusing = z.kind === "exploder" && z.fuseT > 0;
+      const glow = fusing ? "#ff8d8a" : z.warningColor || AMBER;
+      const yy = z.y - z.def.radius * 1.3;
+      ctx.globalAlpha = 0.65 + Math.sin(g.time * 26) * 0.24;
+      ctx.fillStyle = glow;
+      for (let i = -1; i <= 1; i++) {
+        const yy2 = yy - Math.abs(i) * 3;
+        ctx.fillRect(z.x + i * 6 - 1.5, yy2, 3, 4);
+      }
       ctx.restore();
     }
     // hp bar
@@ -364,6 +477,7 @@ function renderEntities(ctx: CanvasRenderingContext2D, g: Game): void {
       scale: 1,
     });
     ctx.restore();
+    renderPlayerVfx(ctx, g);
     if (g.shieldT > 0) {
       ctx.strokeStyle = `rgba(110,231,160,${0.5 + Math.sin(g.time * 6) * 0.2})`;
       ctx.lineWidth = 2.5;
@@ -379,20 +493,29 @@ function renderEntities(ctx: CanvasRenderingContext2D, g: Game): void {
     if (b.lob) {
       drawGrenade(ctx, b.x, b.y, 1 - b.life / 1.15);
     } else {
-      drawBullet(ctx, b.x, b.y, Math.atan2(b.vy, b.vx), b.tracer, 14);
+      const heading = Math.atan2(b.vy, b.vx);
+      if (b.curve || b.chill) {
+        ctx.save();
+        ctx.translate(b.x, b.y); ctx.rotate(heading);
+        ctx.strokeStyle = b.tracer; ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        if (b.curve) ctx.arc(-4, 0, 9.5, -1.05, 1.05);
+        else { ctx.moveTo(-13, 0); ctx.lineTo(1, -6); ctx.lineTo(7, 0); ctx.lineTo(1, 6); ctx.closePath(); }
+        ctx.stroke(); ctx.restore();
+      } else drawBullet(ctx, b.x, b.y, heading, b.tracer, Math.min(20, Math.max(8, Math.hypot(b.vx, b.vy) / 55)));
     }
   }
   // enemy bullets
   for (const b of g.ebullets) {
     if (!b.alive) continue;
-    const c = b.poison ? "#b6ff4d" : "#b6ff4d";
+    const c = b.poison ? "#d0ff8c" : "#ffd99a";
     ctx.save();
     if (b.poison) { ctx.shadowColor = c; ctx.shadowBlur = 10; }
     ctx.fillStyle = c;
     ctx.beginPath();
     ctx.arc(b.x, b.y, b.poison ? 6.5 : 5, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = "#eaffd0";
+    ctx.fillStyle = b.poison ? "#efffd7" : "#fff3de";
     ctx.beginPath();
     ctx.arc(b.x, b.y, 2.4, 0, Math.PI * 2);
     ctx.fill();
@@ -422,19 +545,6 @@ function renderEntities(ctx: CanvasRenderingContext2D, g: Game): void {
   }
   ctx.globalAlpha = 1;
 
-  // crosshair (desktop, playing)
-  if (g.state === "playing" && !g.input.isTouchDevice && g.input.mouseX !== null && g.input.mouseY !== null) {
-    const mx = g.input.mouseX, my = g.input.mouseY;
-    ctx.strokeStyle = "rgba(232,238,244,0.85)";
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.arc(mx, my, 9, 0, Math.PI * 2);
-    ctx.moveTo(mx - 14, my); ctx.lineTo(mx - 5, my);
-    ctx.moveTo(mx + 5, my); ctx.lineTo(mx + 14, my);
-    ctx.moveTo(mx, my - 14); ctx.lineTo(mx, my - 5);
-    ctx.moveTo(mx, my + 5); ctx.lineTo(mx, my + 14);
-    ctx.stroke();
-  }
 }
 
 // ================================================================ HUD
@@ -462,9 +572,9 @@ function renderHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: numbe
   const hpW = narrow ? 176 : 240;
   panel(ctx, 12, 12, hpW, narrow ? 76 : 80, 0.85);
   txt(ctx, `${g.char.faName} • سطح ${g.level}`, 24, 28, 12, INK_DIM, "left", 600);
-  bar(ctx, 24, 40, hpW - 50, 14, g.hp / g.maxHp, g.hp / g.maxHp > 0.35 ? "#6ee7a0" : "#ff6b6b");
+  bar(ctx, 24, 40, hpW - 50, 14, g.hp / g.maxHp, g.hp / g.maxHp > 0.35 ? TEAL : ALERT);
   txt(ctx, `${Math.ceil(g.hp)} / ${g.maxHp}`, 24 + (hpW - 50) / 2, 48, 11, "#06251c", "center", 800);
-  bar(ctx, 24, 60, hpW - 50, 7, g.xp / xpNeed(g.level), "#7de3ff");
+  bar(ctx, 24, 60, hpW - 50, 7, g.xp / xpNeed(g.level), HUD_VIOLET);
   txt(ctx, "XP", 24 + hpW - 42, 64, 9, "#7de3ff", "left", 700);
   if (g.talentPoints > 0) txt(ctx, `+${g.talentPoints} تلنت`, 24, 78, 11, "#ffd24d", "left", 800);
   const powers: string[] = [];
@@ -497,6 +607,10 @@ function renderHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: numbe
     button(ctx, btns, g, W - 56, 92, 44, 40, "⏸", () => g.togglePause(), { small: true });
   }
 
+  if (g.waveEventLabel) txt(ctx, g.waveEventLabel, 24, 110, 11, "#ffda79", "left", 700);
+  renderFieldHud(ctx, g, safeFrame(W,H), 94);
+  if (g.dashArmed > 0) txt(ctx, "دش دقیق • شلیک تقویت شد", W / 2, H - 71, 11, "#e5b3ff", "center", 800);
+
   // boss health bar
   if (g.bossAlive && g.bossRef) {
     const b = g.bossRef.boss!;
@@ -508,7 +622,7 @@ function renderHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: numbe
   }
 
   // wave / stage banners
-  if (g.waveBannerT > 0 && g.state === "playing") {
+  if (g.waveBannerT > 0 && g.state === "playing" && !g.fieldObjective) {
     const a = Math.min(1, g.waveBannerT / 0.5);
     ctx.globalAlpha = a;
     let label: string;
@@ -571,13 +685,7 @@ function renderHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: numbe
       ctx.fillStyle = "rgba(53,224,176,0.5)";
       ctx.beginPath(); ctx.arc(st.x, st.y, 24, 0, Math.PI * 2); ctx.fill();
     }
-    const aim = g.input.aim;
-    if (aim.active) {
-      ctx.strokeStyle = "rgba(255,107,107,0.4)";
-      ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(aim.ox, aim.oy, 40, 0, Math.PI * 2); ctx.stroke();
-      txt(ctx, "آتش!", aim.ox, aim.oy, 12, "#ff6b6b", "center", 800);
-    }
+
   }
   if (g.secondary) {
     button(ctx, btns, g, 12, H - 116, 92, 34, "تعویض [Q]", () => g.swapWeapon(), { small: true });
@@ -664,64 +772,76 @@ function renderProfileNew(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W
 
 // ================================================================ title
 
-function renderTitle(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: number, H: number): void {
-  ctx.fillStyle = "rgba(11,14,18,0.55)";
-  ctx.fillRect(0, 0, W, H);
-
-  const cx = W / 2;
-  txt(ctx, "BLOCKZ II", cx, H * 0.16, Math.min(68, W * 0.13), INK, "center", 900,
-    "ui-monospace, SFMono-Regular, Menlo, monospace");
-  const lg = ctx.createLinearGradient(cx - 200, 0, cx + 200, 0);
-  lg.addColorStop(0, "#35e0b0");
-  lg.addColorStop(0.5, "#b46bff");
-  lg.addColorStop(1, "#ff2e88");
-  ctx.fillStyle = lg;
-  ctx.fillRect(cx - Math.min(200, W * 0.32), H * 0.16 + 42, Math.min(400, W * 0.64), 3);
-  txt(ctx, "شهر سقوط‌کرده — بقا، تلنت و غنائم", cx, H * 0.16 + 68, 15, INK_DIM, "center", 500);
-  txt(ctx, "هر ۵ موج یک مرحله و یک باس تازه", cx, H * 0.16 + 92, 13, "#5d6b7c", "center", 500);
-
-  // profile chip
-  const chipW = 280;
-  panel(ctx, cx - chipW / 2, H * 0.16 + 116, chipW, 44, 0.9);
-  block(ctx, cx - chipW / 2 + 10, H * 0.16 + 126, 24, 24, g.profileColor);
-  txt(ctx, g.profileName, cx - chipW / 2 + 46, H * 0.16 + 132, 14, INK, "left", 800);
-  txt(ctx, `سطح ${g.level} • ${g.wallet.coins}🪙 • ${g.wallet.gems}💎 • رکورد ${g.highScore}`, cx - chipW / 2 + 46, H * 0.16 + 150, 11, INK_DIM, "left", 500);
-
-  // hero diorama
-  const dy = H * 0.52;
-  ctx.save();
-  ctx.translate(cx - 150, dy);
-  drawHumanoid(ctx, {
-    colors: CHARACTERS[0].colors, hat: "cap", aim: -0.5, walkPhase: g.time * 6, moving: true, hurt: 0, scale: 2.0,
-  });
-  ctx.restore();
-  ctx.save();
-  ctx.translate(cx + 150, dy);
-  drawHumanoid(ctx, {
-    colors: { skin: "#7a5fa8", skinDark: "#4e3a70", suit: "#2a2136", suitDark: "#4e3a70", accent: "#2a2136", visor: "#ff2e88" },
-    hat: "none", aim: Math.PI + 0.5, walkPhase: g.time * 6 + 2, moving: true, hurt: 0, scale: 2.3, zombie: true, bigArms: true, glow: "#ff2e88",
-  });
-  ctx.restore();
-  if (((g.time * 8) | 0) % 3 === 0) drawMuzzle(ctx, cx - 150 + Math.cos(-0.5) * 70, dy - 28 + Math.sin(-0.5) * 70, 12, "#ffd9a0");
-
-  const bw = Math.min(280, W * 0.7);
-  button(ctx, btns, g, cx - bw / 2, H * 0.68, bw, 54, "شروع بازی", () => { g.audio.sfx("ui"); g.state = "select"; }, { primary: true });
-  button(ctx, btns, g, cx - bw / 2, H * 0.68 + 64, bw, 46, "آرسنال و سلاح‌ها", () => { g.audio.sfx("ui"); g.state = "arsenal"; });
-  const talentLabel = g.talentPoints > 0 ? `تلنت‌ها (+${g.talentPoints} امتیاز)` : "تلنت‌ها";
-  button(ctx, btns, g, cx - bw / 2, H * 0.68 + 120, bw, 46, talentLabel, () => { g.audio.sfx("ui"); g.prevState = "title"; g.state = "talents"; }, { accent: g.talentPoints > 0 ? "#ffd24d" : undefined });
-  button(ctx, btns, g, cx - bw / 2, H * 0.68 + 176, bw, 42, "تغییر کاربر", () => { g.audio.sfx("ui"); g.state = "profile"; }, { small: true });
-
-  txt(ctx, `kill های کل: ${g.totalKills}   •   بهترین موج: ${g.bestWave}`, cx, H * 0.68 + 238, 13, INK_DIM, "center", 600);
-
-  if (!g.input.isTouchDevice) {
-    txt(ctx, "WASD حرکت • موس نشانه‌گیری • کلیک شلیک • Shift/Space دش • R خشاب • Q تعویض • M صدا", cx, H - 24, 12, "#5d6b7c", "center", 500);
-  } else {
-    txt(ctx, "نیم‌صفحه چپ: حرکت • نیم‌صفحه راست: نشانه‌گیری + آتش", cx, H - 24, 12, "#5d6b7c", "center", 500);
+function renderSurvivalTitle(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: number, H: number): void {
+  const r = safeFrame(W,H), portrait = H > W, tall = r.h >= 390;
+  const mono = "ui-monospace, Menlo, monospace";
+  const artW = portrait ? W * 1.42 : Math.max(W, H * 16/9);
+  const artH = artW * 9/16;
+  const artX = portrait ? -W * .42 : (W-artW)/2;
+  const artY = portrait ? 10 : (H-artH)/2;
+  survivalPanorama(ctx, artX, artY, artW, artH);
+  if(portrait){
+    const fog=ctx.createLinearGradient(0,0,0,H);
+    fog.addColorStop(0,"#10111a20"); fog.addColorStop(.21,"#100e1a20"); fog.addColorStop(.57,"#10111af5"); fog.addColorStop(1,"#10111a");
+    ctx.fillStyle=fog;ctx.fillRect(0,0,W,H);
+  }else{
+    const fog=ctx.createLinearGradient(0,0,W,0);
+    fog.addColorStop(0,"#10111af1"); fog.addColorStop(.38,"#10111acb"); fog.addColorStop(.59,"#10111a1c"); fog.addColorStop(1,"#10111a02");
+    ctx.fillStyle=fog;ctx.fillRect(0,0,W,H);
   }
-  button(ctx, btns, g, 16, H - 60, 44, 40, g.audio.muted ? "🔇" : "🔊", () => { g.audio.toggleMute(); }, { small: true });
+  const gutter = Math.max(10, Math.min(42, r.w*.035));
+  const x = r.x + gutter, cw = portrait ? r.w - gutter*2 : Math.max(221,Math.min(468,r.w*.455));
+  const top = r.y + Math.max(10, Math.min(36, r.h*.07));
+  const align: CanvasTextAlign = portrait ? "center" : "left";
+  const textX = portrait ? r.x + r.w/2 : x;
+  const mark = portrait ? textX-33 : x;
+  ctx.fillStyle = AMBER; ctx.fillRect(mark,top+7,66,2);
+  txt(ctx,"FIELD LOG  /  01",textX,top,10,AMBER,align,800,mono);
+  const titleY=top+(portrait?51:45);
+  txt(ctx,"BLOCKZ",textX,titleY,Math.min(portrait?63:85,cw*.205,tall?85:55),INK,align,950,mono);
+  txt(ctx,"S U R V I V A L",textX,titleY+(tall?41:35),Math.min(22,cw*.079),AMBER,align,800,mono);
+  const stats = `${g.profileName}  •  رکورد موج ${g.bestWave}  •  ${g.wallet.coins} سکه`;
+  const toolsY = titleY + (portrait ? Math.max(112, Math.min(254,r.h*.30)) : tall ? 89 : 68);
+  const profileY = portrait ? toolsY - 25 : toolsY - 17;
+  txt(ctx,ellipsize(ctx,stats,cw,12),portrait?textX:x+cw,profileY,12,"#e1d6e4",portrait?"center":"right",700);
+  const checkpoint = g.checkpointWave();
+  const gap = 7, h = portrait ? 47 : 44;
+  compactButton(ctx,g,btns,{x,y:toolsY,w:checkpoint > 0 ? (cw-gap)*.43 : cw,h},
+    checkpoint > 0 ? "بازی جدید" : "شروع بازی",()=>{ g.audio.sfx("ui"); g.state="select"; },!checkpoint);
+  if(checkpoint>0){
+    const ww=(cw-gap)*.43;
+    compactButton(ctx,g,btns,{x:x+ww+gap,y:toolsY,w:cw-ww-gap,h},
+      `ادامه از موج ${checkpoint}`,()=>{ g.audio.sfx("ui"); g.resumeRun(); },true);
+  }
+  const actions=[
+    {label:"آرسنال",action:()=>{g.audio.sfx("ui");g.state="arsenal";}},
+    {label:`تلنت‌ها (${g.talentPoints})`,action:()=>{g.audio.sfx("ui");g.prevState="title";g.state="talents";}},
+    {label:"بازیکن‌ها",action:()=>{g.audio.sfx("ui");g.state="profile";}},
+    {label:g.audio.muted?"صدا خاموش":"صدا روشن",action:()=>g.audio.toggleMute()},
+  ];
+  menuRows(ctx,g,btns,x,toolsY+h+gap,cw,42,actions,2);
+  const bottom=r.y+r.h;
+  if(!portrait || bottom-(toolsY+156)>86){
+    const sx=portrait?x:r.x+r.w- Math.min(500,r.w*.46)-gutter;
+    const sw=portrait?cw:Math.min(500,r.w*.46);
+    const cardW=(sw-12)/3, cardH=tall?Math.min(88, cardW*.66):50;
+    const sy=bottom-cardH-(tall?4:0);
+    txt(ctx,"میدان‌های پیش رو",sx+sw,sy-13,11,INK_DIM,"right",700);
+    const selected=[["city","neon"],["forest","bunker"],["foundry","yard"]] as const;
+    selected.forEach(([id,style],i)=>{
+      const map=MAPS.find(m=>m.id===id);
+      if(!map)return;
+      const xx=sx+i*(cardW+6);
+      panel(ctx,xx,sy,cardW,cardH,.95);
+      ctx.save();
+      platePath(ctx,xx+2,sy+2,cardW-4,cardH-4,5);ctx.clip();
+      survivalPanorama(ctx,xx+2,sy+2,cardW-4,cardH-4,style);
+      ctx.fillStyle="#151321d4";ctx.fillRect(xx+2,sy+cardH-18,cardW-4,16);
+      txt(ctx,ellipsize(ctx,map.faName,cardW-9,10),xx+cardW/2,sy+cardH-10,10,INK,"center",700);
+      ctx.restore();
+    });
+  }
 }
-
-// ================================================================ character select
 
 function statBar(ctx: CanvasRenderingContext2D, x: number, y: number, label: string, frac: number, color: string): void {
   txt(ctx, label, x, y, 11, INK_DIM, "right", 600);
@@ -802,7 +922,7 @@ function renderArsenal(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: n
   ctx.fillStyle = "rgba(11,14,18,0.72)";
   ctx.fillRect(0, 0, W, H);
   txt(ctx, "آرسنال", W / 2, 40, 25, INK, "center", 800);
-  txt(ctx, "۱۱ سلاح — با سکه بازشان کن، با باس‌ها امتحانشان کن", W / 2, 66, 12, INK_DIM, "center", 500);
+  txt(ctx, `${WEAPONS.length} سلاح — با سکه بازشان کن، با باس‌ها امتحانشان کن`, W / 2, 66, 12, INK_DIM, "center", 500);
   coinChip(ctx, W / 2 - 110, 84, String(g.wallet.coins), "#ffd24d");
   coinChip(ctx, W / 2 + 14, 84, String(g.wallet.gems), "#c084ff");
 
@@ -980,55 +1100,6 @@ function wrapText(ctx: CanvasRenderingContext2D, s: string, x: number, y: number
   if (line) ctx.fillText(line, x, ly);
 }
 
-// ================================================================ shop
-
-function renderShop(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: number, H: number): void {
-  ctx.fillStyle = "rgba(11,14,18,0.82)";
-  ctx.fillRect(0, 0, W, H);
-  txt(ctx, `موج ${g.wave} پاک شد!`, W / 2, 44, 24, "#35e0b0", "center", 900);
-  txt(ctx, "قبل از موج بعدی خودت را تقویت کن", W / 2, 70, 12, INK_DIM, "center", 500);
-  coinChip(ctx, W / 2 - 48, 86, String(g.wallet.coins), "#ffd24d");
-
-  const cols = W > 700 ? 3 : 2;
-  const rows = Math.ceil(UPGRADES.length / cols);
-  const availH = H - 200 - 66;
-  const cardH = Math.max(74, Math.min(106, (availH - rows * 10) / rows));
-  const cardW = Math.min(250, (W - 40 - (cols - 1) * 12) / cols);
-  const totalW = cardW * cols + 12 * (cols - 1);
-  const x0 = (W - totalW) / 2;
-  const y0 = 126;
-
-  UPGRADES.forEach((u, i) => {
-    const col = i % cols;
-    const row = (i / cols) | 0;
-    const x = x0 + col * (cardW + 12);
-    const y = y0 + row * (cardH + 10);
-    const lvl = g.upgrades[u.id] ?? 0;
-    const maxed = lvl >= u.max;
-    const cost = maxed ? 0 : upgradeCost(u, lvl);
-    const afford = maxed || g.wallet.coins >= cost;
-
-    panel(ctx, x, y, cardW, cardH, 0.94);
-    txt(ctx, u.icon, x + cardW - 22, y + 20, 14, "#35e0b0", "center", 900, "ui-monospace, Menlo, monospace");
-    txt(ctx, u.faName, x + cardW / 2, y + 19, 14, INK, "center", 800);
-    txt(ctx, u.desc, x + cardW / 2, y + 41, 10.5, INK_DIM, "center", 500);
-    const pipY = y + cardH - 48;
-    for (let p = 0; p < u.max; p++) {
-      ctx.fillStyle = p < lvl ? "#35e0b0" : "#232c38";
-      ctx.fillRect(x + cardW / 2 - (u.max * 9) / 2 + p * 9, pipY, 6, 6);
-    }
-    const label = maxed ? "حداکثر" : `${cost} سکه`;
-    button(ctx, btns, g, x + 10, y + cardH - 32, cardW - 20, 24, label, () => { g.buyUpgrade(u); }, { small: true, primary: lvl === 0 && afford, disabled: maxed || !afford });
-  });
-
-  const by = y0 + rows * (cardH + 10) + 8;
-  const bw = Math.min(190, (W - 60) / 3);
-  const healDisabled = g.hp >= g.maxHp || g.wallet.coins < 40;
-  button(ctx, btns, g, W / 2 - bw - 12, by, bw, 48, `التیام +۵۰ (۴۰🪙)`, () => { g.buyHeal(); }, { small: true, disabled: healDisabled });
-  button(ctx, btns, g, W / 2 - bw / 2, by, bw, 48, `صندوق شانسی (${g.crateCost()}🪙)`, () => { g.buyMysteryCrate(); }, { small: true, accent: "#ffd24d", disabled: g.wallet.coins < g.crateCost() });
-  button(ctx, btns, g, W / 2 + 12, by, bw, 48, `موج بعدی ←`, () => g.closeShop(), { primary: true });
-}
-
 // ================================================================ pause / gameover
 
 function renderPaused(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: number, H: number): void {
@@ -1071,4 +1142,469 @@ function renderGameover(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: 
   button(ctx, btns, g, W / 2 - bw / 2, H * 0.62, bw, 50, "دوباره بازی کن", () => { g.audio.sfx("ui"); g.state = "select"; }, { primary: true });
   button(ctx, btns, g, W / 2 - bw / 2, H * 0.62 + 62, bw, 46, "تلنت‌ها", () => { g.audio.sfx("ui"); g.prevState = "title"; g.state = "talents"; });
   button(ctx, btns, g, W / 2 - bw / 2, H * 0.62 + 118, bw, 46, "منوی اصلی", () => { g.audio.sfx("ui"); g.state = "title"; });
+}
+
+// Safe-area layout for hand-held screens. All rects are expressed in canvas
+// CSS pixels and registered by the same draw call used for pointer hit-testing.
+interface Rect { x: number; y: number; w: number; h: number }
+const viewByGame = new WeakMap<Game, { state: string; page: number; pendingRemove?: string }>();
+let insets: { w: number; h: number; t: number; r: number; b: number; l: number } | undefined;
+
+function useCompactLayout(g: Game, w: number, h: number): boolean {
+  if (g.input.isTouchDevice || w < 940 || h < 645) return true;
+  if (g.state === "profile") return 208 + g.profiles.list.length * 98 > h;
+  if (g.state === "arsenal") return 188 + Math.ceil(WEAPONS.length / (w > 1050 ? 4 : 3)) * 208 > h;
+  if (g.state === "select") return 165 + Math.ceil(CHARACTERS.length / 3) * 230 > h;
+  if (g.state === "talents") return 224 + Math.max(...["offense", "defense", "utility"].map(key =>
+    TALENTS.filter(t => t.branch === key).length)) * 118 > h;
+  return false;
+}
+function safeFrame(W: number, H: number): Rect {
+  if (!insets || insets.w !== W || insets.h !== H) {
+    // Resolve env() through used padding, not the unresolved custom property.
+    const host = document.getElementById("game-root") || document.body;
+    const probe = document.createElement("i");
+    probe.style.cssText = "visibility:hidden;position:absolute;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)";
+    host.appendChild(probe);
+    const s = getComputedStyle(probe);
+    insets = { w: W, h: H, t: parseFloat(s.paddingTop) || 0, r: parseFloat(s.paddingRight) || 0, b: parseFloat(s.paddingBottom) || 0, l: parseFloat(s.paddingLeft) || 0 };
+    probe.remove();
+  }
+  const i = insets;
+  return { x: i.l + 10, y: i.t + 8, w: W - i.l - i.r - 20, h: H - i.t - i.b - 16 };
+}
+function viewState(g: Game): { state: string; page: number; pendingRemove?: string } {
+  let v = viewByGame.get(g);
+  if (!v || v.state !== g.state) { v = { state: g.state, page: 0 }; viewByGame.set(g, v); }
+  return v;
+}
+function compactButton(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], r: Rect, label: string,
+                       onTap: () => void, primary = false, disabled = false, accent?: string): void {
+  button(ctx, btns, g, r.x, r.y, r.w, r.h, label, onTap, { primary, disabled, small: true, accent });
+}
+function menuRows(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], x: number, y: number, w: number,
+                  h: number, entries: Array<{ label: string; action: () => void; primary?: boolean; disabled?: boolean; accent?: string }>, cols = 1): void {
+  const gap = 8, width = (w - (cols - 1) * gap) / cols;
+  entries.forEach((v, i) => {
+    compactButton(ctx, g, btns, { x: x + (i % cols) * (width + gap), y: y + Math.floor(i / cols) * (h + gap), w: width, h },
+      v.label, v.action, v.primary, v.disabled, v.accent);
+  });
+}
+function ellipsize(ctx: CanvasRenderingContext2D, value: string, w: number, size: number): string {
+  ctx.font = `600 ${size}px system-ui, sans-serif`;
+  if (/[؀-ۿ]/.test(value)) value = faDigits(value);
+  if (ctx.measureText(value).width <= w) return value;
+  let label = value;
+  while (label.length > 1 && ctx.measureText(label + "…").width > w) label = label.slice(0, -1);
+  return label + "…";
+}
+
+function renderCompactHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], r: Rect): void {
+  const right = r.x + r.w, lower = r.y + r.h;
+  const land = r.w > r.h;
+  const cardH = land ? 50 : 62;
+  const hpW = Math.min(196, Math.max(105, r.w * (land ? .28 : .41))), midY = r.y + (land ? 11 : 16);
+  const p = g.hp / Math.max(1, g.maxHp);
+  panel(ctx, r.x, r.y, hpW, cardH, 0.92);
+  txt(ctx, ellipsize(ctx, `${g.char.faName} • سطح ${g.level}`, hpW - 16, 11), r.x + 8, midY, 11, INK_DIM, "left", 600);
+  bar(ctx, r.x + 8, r.y + (land ? 20 : 27), hpW - 16, 13, p, p > 0.35 ? TEAL : ALERT);
+  txt(ctx, `${Math.ceil(g.hp)} / ${g.maxHp}`, r.x + hpW / 2, r.y + (land ? 27 : 34), 10, p > 0.45 ? "#221631" : INK, "center", 800);
+  bar(ctx, r.x + 8, r.y + (land ? 39 : 47), hpW - 16, 6, g.xp / xpNeed(g.level), HUD_VIOLET);
+  compactButton(ctx, g, btns, { x: right - 46, y: r.y, w: 46, h: 46 }, "توقف", () => g.togglePause());
+
+  const statsX = r.x + hpW + 7, statsW = right - 54 - statsX;
+  panel(ctx, statsX, r.y, statsW, cardH, 0.9);
+  const remaining = g.zombiesLeft + g.zombies.filter((z) => z.alive).length;
+  txt(ctx, ellipsize(ctx,`موج: ${g.wave}`,statsW*.46,11),statsX+statsW-8,r.y+13,11,INK,"right",800);
+  txt(ctx, ellipsize(ctx,`دشمن: ${remaining}`,statsW*.48,11),statsX+8,r.y+13,11,INK,"left",800);
+  ctx.fillStyle="#615165";ctx.fillRect(statsX+statsW/2,r.y+8,1,10);
+  txt(ctx, ellipsize(ctx, g.map.faName + " • " + g.stage, land ? statsW*.48 : statsW-12, 10), land ? statsX+11 : statsX+statsW/2, r.y+31, 10, INK_DIM, land?"left":"center",700);
+  txt(ctx, `${g.wallet.coins} سکه`, land ? statsX+statsW-11 : statsX+statsW/2, r.y+(land?31:48), 11, "#ffda79", land?"right":"center",700);
+
+  const boss = g.bossAlive ? g.bossRef : null;
+  if (boss?.boss) {
+    const bw = Math.min(340, r.w * 0.82), x = r.x + (r.w - bw) / 2, y = r.y + cardH + 6;
+    panel(ctx, x, y, bw, 33, 0.94);
+    txt(ctx, ellipsize(ctx, `${boss.boss.faName} — ${boss.boss.title}`, bw - 12, 11), x + bw / 2, y + 11, 11, "#ffd5d5", "center", 800);
+    bar(ctx, x + 7, y + 21, bw - 14, 6, boss.hp / boss.maxHp, "#f7599f");
+  }
+
+  const weapon = g.activeSlot(), fw = Math.min(171, Math.max(105, r.w * 0.38));
+  panel(ctx, r.x, lower - 46, fw, 46, 0.92);
+  if (weapon) {
+    const v = weapon.def;
+    txt(ctx, ellipsize(ctx, v.faName, fw - 10, 12), r.x + fw / 2, lower - 32, 12, INK, "center", 800);
+    if (weapon.reloadT > 0) bar(ctx, r.x + 8, lower - 15, fw - 16, 7, 1 - weapon.reloadT / v.reloadTime, "#ffbf58");
+    else txt(ctx, `${weapon.ammo} / ${v.magSize}`, r.x + fw / 2, lower - 13, 12, weapon.ammo > v.magSize * 0.25 ? INK_DIM : "#ff8c8c", "center", 700);
+  }
+  const n = g.secondary ? 3 : 2;
+  const aw = Math.min(70, (r.w - fw - 8 - (n - 1) * 7) / n), ax = right - aw, by = lower - 46;
+  const dashReady = g.dashCd <= 0;
+  const dashLabel = dashReady ? "دَش" : g.dashCd.toFixed(1) + " ث";
+  compactButton(ctx, g, btns, { x: ax, y: by, w: aw, h: 46 }, dashLabel, () => g.input.actions.add("ShiftLeft"),
+    dashReady, false, "#d197ff");
+  compactButton(ctx, g, btns, { x: ax - aw - 7, y: by, w: aw, h: 46 }, "خشاب", () => g.input.actions.add("KeyR"));
+  if (g.secondary) compactButton(ctx, g, btns, { x: ax - 2 * (aw + 7), y: by, w: aw, h: 46 }, "تعویض", () => g.input.actions.add("KeyQ"));
+
+  const statusY = lower - 59;
+  if (g.dashArmed > 0) txt(ctx, "دش دقیق • شلیک تقویت شد", right, statusY, 11, "#e5b3ff", "right", 800);
+  const objectiveY = r.y + cardH + (boss ? 46 : 6);
+  renderFieldHud(ctx,g,r,objectiveY);
+  if (!g.fieldObjective) {
+    const event = g.waveEventLabel || (g.waveBannerT > 0 && !boss ? `موج ${g.wave} • ${g.map.faName}` : "");
+    if (event) txt(ctx, ellipsize(ctx,event,r.w-24,11),r.x+r.w/2,objectiveY+8,11,AMBER,"center",800);
+  } else if (g.surgeRemaining > 0) {
+    txt(ctx, `فشار نهایی • ${Math.ceil(g.surgeRemaining)} ث`,r.x+r.w/2,objectiveY+47,10,ALERT,"center",800);
+  }
+  if (land && g.input.isTouchDevice && r.h >= 278 && g.wave <= 1) {
+    txt(ctx,"حرکت",r.x+2,lower-61,10,"#a4c4ca","left",700);
+    if(g.dashArmed<=0)txt(ctx,"نشانه‌گیری و شلیک",right,lower-61,10,"#d4badb","right",700);
+  }
+  const st = g.input.stick;
+  if (st.active) {
+    ctx.save();
+    const drawStick = (a: typeof st, radius: number, color: string) => {
+      const dx = a.x - a.ox, dy = a.y - a.oy, f = Math.min(1, radius / Math.max(1, Math.hypot(dx, dy)));
+      ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.globalAlpha = 0.45;
+      ctx.beginPath(); ctx.arc(a.ox, a.oy, radius, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = color; ctx.globalAlpha = 0.65;
+      ctx.beginPath(); ctx.arc(a.ox + dx * f, a.oy + dy * f, 13, 0, Math.PI * 2); ctx.fill();
+    };
+    if (st.active) drawStick(st, g.input.stickRadius, "#74f4d0");
+    ctx.restore();
+  }
+  if (g.hurt > 0) {
+    ctx.strokeStyle = `rgba(255,60,66,${0.48 * g.hurt})`;
+    ctx.lineWidth = 6; ctx.strokeRect(3, 3, window.innerWidth - 6, window.innerHeight - 6);
+  }
+}
+
+interface ListItem {
+  title: string; sub: string; onTap: () => void;
+  selected?: boolean; disabled?: boolean; color?: string;
+  art?: (ctx: CanvasRenderingContext2D) => void;
+  action?: { label: string; onTap: () => void };
+}
+function compactList(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], r: Rect,
+                     items: ListItem[], controls: Array<{ label: string; action: () => void; primary?: boolean; disabled?: boolean; accent?: string }>,
+                     rowsBottom = 1): void {
+  const v = viewState(g);
+  const cols = r.w >= 600 ? 3 : r.w >= 410 ? 2 : 1;
+  const footerH = rowsBottom * 50 + 4, itemH = 62, gap = 7;
+  const hasPages = items.length > Math.max(1, Math.floor((r.h - footerH) / (itemH + gap))) * cols;
+  const bottomSpace = hasPages ? 49 : 0;
+  const rows = Math.max(1, Math.floor((r.h - footerH - bottomSpace) / (itemH + gap)));
+  const size = cols * rows, count = Math.max(1, Math.ceil(items.length / size));
+  v.page = Math.max(0, Math.min(v.page, count - 1));
+  const cardW = (r.w - (cols - 1) * gap) / cols;
+  items.slice(v.page * size, (v.page + 1) * size).forEach((item, i) => {
+    const x = r.x + (i % cols) * (cardW + gap), y = r.y + Math.floor(i / cols) * (itemH + gap);
+    panel(ctx, x, y, cardW, itemH, 0.95);
+    const color = item.color || (item.selected ? "#62e9c2" : INK);
+    ctx.fillStyle = color; rr(ctx, x + 7, y + 8, 3, itemH - 16, 1.5); ctx.fill();
+    const actionW = item.action ? 52 : 0;
+    const textW = cardW - (item.art ? 77 : 24) - actionW;
+    if (item.art) {
+      ctx.save(); ctx.translate(x + 37, y + 36);
+      item.art(ctx); ctx.restore();
+    }
+    txt(ctx, ellipsize(ctx, item.title, textW, 14), x + cardW - 10 - actionW, y + 19, 14, item.disabled ? INK_DIM : INK, "right", 800);
+    txt(ctx, ellipsize(ctx, item.sub, textW, 11), x + cardW - 10 - actionW, y + 42, 11, color, "right", 600);
+    btns.push({ x, y, w: cardW - actionW, h: itemH, onTap: item.disabled ? () => g.audio.sfx("empty") : item.onTap });
+    if (item.action) compactButton(ctx, g, btns, { x: x + cardW - 47, y: y + 9, w: 42, h: 44 },
+      item.action.label, item.action.onTap);
+  });
+  const controlY = r.y + r.h - rowsBottom * 50;
+  if (hasPages) {
+    const y = controlY - 49, w = Math.min(86, r.w * 0.23);
+    compactButton(ctx, g, btns, { x: r.x, y, w, h: 44 }, "قبلی", () => { v.page--; }, false, v.page === 0);
+    compactButton(ctx, g, btns, { x: r.x + r.w - w, y, w, h: 44 }, "بعدی", () => { v.page++; }, false, v.page >= count - 1);
+    txt(ctx, `${v.page + 1} از ${count}`, r.x + r.w / 2, y + 22, 12, INK_DIM, "center", 700);
+  }
+  menuRows(ctx, g, btns, r.x, controlY + 1, r.w, 42, controls, Math.ceil(controls.length / rowsBottom));
+}
+
+function renderCompact(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: number, H: number): void {
+  const r = safeFrame(W, H), cx = r.x + r.w / 2;
+  if (g.state === "playing") { renderCompactHUD(ctx, g, btns, r); return; }
+  viewState(g);
+  renderEclipseSurface(ctx, W, H, g.time, false);
+  const titleY = r.y + 20;
+  const header = (label: string, subtitle: string) => {
+    txt(ctx, label, cx, titleY, r.h < 360 ? 23 : 28, INK, "center", 900);
+    txt(ctx, ellipsize(ctx, subtitle, r.w - 12, 12), cx, titleY + 26, 12, INK_DIM, "center", 600);
+  };
+  const listRect = { x: r.x, y: r.y + 61, w: r.w, h: r.h - 61 };
+  const back = { label: "بازگشت", action: () => { g.audio.sfx("ui"); g.state = "title"; } };
+  switch (g.state) {
+    case "profile": {
+      header("انتخاب بازیکن", "پیشرفت، سکه و تلنت برای هر بازیکن جداست");
+      const v = viewState(g);
+      const pending = g.profiles.list.find((p) => p.id === v.pendingRemove);
+      if (pending) {
+        const w = Math.min(420, r.w);
+        txt(ctx, ellipsize(ctx, `ذخیرهٔ «${pending.name}» پاک شود؟`, w, 16), cx, r.y + 104, 16, "#ff9d9d", "center", 800);
+        menuRows(ctx, g, btns, cx - w / 2, r.y + 134, w, 44, [
+          { label: "انصراف", action: () => { v.pendingRemove = undefined; }, primary: true },
+          { label: "حذف این کاربر", action: () => {
+            g.profiles.remove(pending.id);
+            v.pendingRemove = undefined;
+            if (g.profiles.current) g.loadProfile();
+          } },
+        ], 2);
+        break;
+      }
+      compactList(ctx, g, btns, listRect, g.profiles.list.map((p) => ({
+        title: p.name, sub: `سطح ${g.profiles.readSave(p.id).level} • بهترین موج ${g.profiles.readSave(p.id).bestWave}`,
+        selected: p.id === g.profiles.currentId, color: p.color,
+        art: (c: CanvasRenderingContext2D) => {
+          block(c, -14, -19, 28, 28, p.color);
+          txt(c, p.name.slice(0, 1), 0, -4, 17, "#0b1118", "center", 900);
+        },
+        action: { label: "حذف", onTap: () => { v.pendingRemove = p.id; } },
+        onTap: () => { g.switchProfile(p.id); g.state = "title"; },
+      })), [{ label: "+ کاربر جدید", action: () => { g.newName = `قهرمان ${g.profiles.list.length + 1}`; g.state = "profileNew"; }, primary: true },
+          ...(g.profiles.current ? [back] : [])]);
+      break;
+    }
+    case "profileNew": {
+      header("قهرمان جدید", "اسم بازیکن را وارد کن");
+      const field = g.input.profileField;
+      const w = Math.min(380, r.w), x = cx - w / 2;
+      if (field) {
+        if (field.hidden || (document.activeElement !== field && field.value !== g.newName)) field.value = g.newName;
+        field.hidden = false;
+        field.style.left = `${x}px`; field.style.top = `${r.y + 62}px`;
+        field.style.width = `${w}px`; field.style.height = "44px";
+      } else txt(ctx, g.newName, cx, r.y + 81, 16, INK, "center", 800);
+      menuRows(ctx, g, btns, x, r.y + 118, w, 44, [
+        { label: "ساخت و شروع", action: () => g.createProfile(), primary: true },
+        { label: "برگشت", action: () => { g.state = "profile"; } },
+      ], 2);
+      break;
+    }
+    case "select": {
+      header("انتخاب شخصیت", "هر شخصیت قابلیت متفاوتی دارد");
+      compactList(ctx, g, btns, listRect, CHARACTERS.map((c) => ({
+        title: `${g.selectedChar === c.id ? "✓ " : ""}${c.faName} • ${c.name}`,
+        sub: `${c.passiveFa} • جان ${c.hp}`, color: RARITY_META[c.rarity].color, selected: g.selectedChar === c.id,
+        art: (cctx: CanvasRenderingContext2D) => drawHumanoid(cctx, { colors: c.colors, hat: c.hat,
+          aim: -0.3, walkPhase: g.time * 2.8, moving: false, hurt: 0, scale: 0.63 }),
+        onTap: () => { g.selectedChar = c.id; g.save(); g.audio.sfx("ui"); },
+      })), [{ label: "شروع مبارزه", action: () => g.startRun(), primary: true }, back]);
+      break;
+    }
+    case "arsenal": {
+      header("آرسنال", `${WEAPONS.length} سلاح • موجودی ${g.wallet.coins} سکه`);
+      compactList(ctx, g, btns, listRect, WEAPONS.map((w) => ({
+        title: w.faName, sub: g.selectedWeapon === w.id ? "✓ انتخاب‌شده" : g.unlocked.has(w.id) ? `انتخاب • آسیب ${w.damage}` : `${w.price} سکه • آسیب ${w.damage}`,
+        color: RARITY_META[w.rarity].color, disabled: !g.unlocked.has(w.id) && g.wallet.coins < w.price,
+        art: (cctx: CanvasRenderingContext2D) => drawArsenalGlyph(cctx, w),
+        onTap: () => { g.buyWeapon(w); },
+      })), [back]);
+      break;
+    }
+    case "talents": {
+      header("درخت تلنت", `${g.talentPoints} امتیاز • برای ارتقا، تلنت را لمس کن`);
+      compactList(ctx, g, btns, listRect, TALENTS.map((t) => ({
+        title: `${t.faName} • ${g.talentLevel(t.id)}/${t.max}`, sub: t.desc, color: TALENT_BRANCH_META[t.branch].color,
+        disabled: g.talentPoints < 1 || g.talentLevel(t.id) >= t.max,
+        onTap: () => { g.buyTalent(t); },
+      })), [{ label: "بازگشت", action: () => { g.state = g.prevState; } }]);
+      break;
+    }
+    case "perk": {
+      header("پاداش موج", "یکی را انتخاب کن؛ تا پایان بازی با تو می‌ماند");
+      compactList(ctx, g, btns, listRect, g.perkChoices.map((p) => ({
+        title: `${p.icon} ${p.faName}`, sub: p.desc, color: "#ffd24d", onTap: () => g.pickPerk(p),
+      })), []);
+      break;
+    }
+    case "shop": {
+      header(`موج ${g.wave} تمام شد`, `${g.wallet.coins} سکه • بین موج‌ها خودت را تقویت کن`);
+      const offer = g.shopWeaponOffer();
+      const upgrades: ListItem[] = UPGRADES.map((u) => {
+        const lvl = g.upgrades[u.id] ?? 0, max = lvl >= u.max, cost = upgradeCost(u, lvl);
+        return { title: `${u.faName} • ${lvl}/${u.max} • ${max ? "حداکثر" : cost + " سکه"}`, sub: u.desc,
+          disabled: max || g.wallet.coins < cost, onTap: () => { g.buyUpgrade(u); } };
+      });
+      if (offer) upgrades.unshift({
+        title: `★ ${offer.def.faName} • ${offer.cost} سکه`,
+        sub: "پیشنهاد این موج؛ بعد از خرید فوراً تجهیز می‌شود",
+        color: "#ffd584", disabled: g.wallet.coins < offer.cost,
+        art: cctx => drawArsenalGlyph(cctx, offer.def),
+        onTap: () => { g.buyShopWeapon(); },
+      });
+      compactList(ctx, g, btns, listRect, upgrades, [
+        { label: `درمان ${g.healAmount()}+ (${g.healCost()} سکه)`, action: () => { g.buyHeal(); }, disabled: g.hp >= g.maxHp || g.wallet.coins < g.healCost() },
+        { label: `صندوق (${g.crateCost()} سکه)`, action: () => { g.buyMysteryCrate(); }, disabled: g.wallet.coins < g.crateCost() },
+        { label: "موج بعدی", action: () => g.closeShop(), primary: true },
+      ]);
+      break;
+    }
+    case "paused": {
+      header("بازی متوقف شد", `موج ${g.wave} • ${g.map.faName}`);
+      const w = Math.min(520, r.w);
+      menuRows(ctx, g, btns, cx - w / 2, r.y + 72, w, 47, [
+        { label: "ادامه", action: () => g.togglePause(), primary: true },
+        { label: g.audio.muted ? "صدا خاموش" : "صدا روشن", action: () => g.audio.toggleMute() },
+        { label: "تلنت‌ها", action: () => { g.prevState = "paused"; g.state = "talents"; } },
+        { label: "شروع دوباره", action: () => g.startRun() },
+        { label: "منوی اصلی", action: () => { g.state = "title"; g.audio.startMusic(0); } },
+      ], 2);
+      break;
+    }
+    case "gameover": {
+      header("بازی تمام شد", `موج ${g.wave} • امتیاز ${g.score} • ${g.kills} کشتار`);
+      const actions = [
+        { label: "دوباره بازی کن", action: () => { g.state = "select"; }, primary: true },
+        { label: "منوی اصلی", action: () => { g.state = "title"; } },
+      ];
+      if (g.checkpointWave() > 0) actions.splice(1, 0, { label: `ادامه از موج ${g.checkpointWave()}`, action: () => { g.resumeRun(); }, primary: true });
+      const w = Math.min(520, r.w);
+      menuRows(ctx, g, btns, cx - w / 2, r.y + 84, w, 47, actions, 2);
+      break;
+    }
+  }
+}
+
+const lastShotView = new WeakMap<Game, { id: string; ammo: number; time: number }>();
+function renderPlayerVfx(ctx: CanvasRenderingContext2D, g: Game): void {
+  if (g.state !== "playing") return;
+  if (g.dashT > 0) {
+    ctx.save();
+    const angle = Math.atan2(g.pvy, g.pvx), color = g.dashArmed > 0 ? "#ffd78c" : "#c084ff";
+    const vx = Math.cos(angle), vy = Math.sin(angle), fade = Math.min(1, g.dashT * 8);
+    ctx.strokeStyle = color; ctx.lineCap = "round";
+    for (let i = -1; i <= 1; i++) {
+      const px = g.px - vy * i * 8, py = g.py - 13 + vx * i * 8;
+      const len = 42 + (1 - Math.abs(i)) * 14;
+      ctx.globalAlpha = fade * (i === 0 ? 0.8 : 0.44); ctx.lineWidth = i === 0 ? 4 : 2;
+      ctx.beginPath(); ctx.moveTo(px - vx * 7, py - vy * 7);
+      ctx.lineTo(px - vx * len, py - vy * len); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  const slot = g.activeSlot();
+  if (!slot) return;
+  const prev = lastShotView.get(g);
+  const recent = prev?.id === slot.def.id && slot.ammo < prev.ammo
+    ? g.time : (prev?.id === slot.def.id ? prev.time : -1);
+  lastShotView.set(g, { id: slot.def.id, ammo: slot.ammo, time: recent });
+  const special = slot.def.special, t = g.time - recent;
+  const duration = special === "flame" ? 0.12 : special === "beam" || special === "chain" || special === "frost" ? 0.16 : 0.09;
+  if (recent < 0 || t >= duration) return;
+  const a = 1 - t / duration, d = slot.def;
+  const x = g.px + Math.cos(g.aim) * 32, y = g.py - 23 + Math.sin(g.aim) * 32;
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(g.aim);
+  ctx.strokeStyle = d.color; ctx.fillStyle = d.tracer; ctx.globalAlpha = a * 0.83;
+  switch (special) {
+    case "flame":
+      for (let i = -1; i <= 1; i++) {
+        const n = 22 - Math.abs(i) * 6 + (1 - a) * 8;
+        ctx.beginPath(); ctx.ellipse(n * 0.65, i * (6 + t * 38), n * 0.7, 4 + a * 3, i * 0.23, 0, Math.PI * 2); ctx.fill();
+      }
+      break;
+    case "beam":
+    case "chain":
+      ctx.lineWidth = special === "beam" ? 4 : 2;
+      ctx.beginPath(); ctx.ellipse(4, 0, 4 + t * 12, 9 + t * 42, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(18, special === "beam" ? 0 : -5); ctx.lineTo(28, 0); ctx.stroke();
+      break;
+    case "frost":
+    case "curve":
+      ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(4, 0, 7 + t * 38, special === "curve" ? -1.1 : 0, special === "curve" ? 1.1 : Math.PI * 2); ctx.stroke();
+      for (let i = -1; i <= 1; i++) ctx.fillRect(12 + t * 42, i * (6 + t * 38), 3, 3);
+      break;
+    case "lob":
+      ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(9, -4, 6 + t * 54, 0, Math.PI * 2); ctx.stroke();
+      break;
+    default: {
+      const fan = d.projectiles > 1 ? 3 : 1;
+      for (let i = 0; i < fan; i++) {
+        ctx.save(); ctx.rotate((i - (fan - 1) / 2) * 0.33);
+        const len = (fan > 1 ? 16 : 23) * a;
+        ctx.beginPath(); ctx.moveTo(-3, 0); ctx.lineTo(5, -5 * a); ctx.lineTo(len, 0); ctx.lineTo(5, 5 * a); ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+  ctx.restore();
+}
+
+function drawArsenalGlyph(ctx: CanvasRenderingContext2D, w: WeaponDef): void {
+  ctx.translate(0, -4);
+  ctx.strokeStyle = w.color; ctx.fillStyle = w.tracer; ctx.lineWidth = 2.5;
+  switch (w.special) {
+    case "curve":
+      ctx.beginPath(); ctx.arc(-9, 0, 14, -1.26, 1.26); ctx.stroke();
+      ctx.beginPath(); ctx.arc(-5, 0, 18, -1.05, 1.05); ctx.stroke(); break;
+    case "frost":
+      for (let i = 0; i < 6; i++) {
+        const a = i * Math.PI / 3;
+        ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.cos(a) * 15, Math.sin(a) * 15); ctx.stroke();
+      }
+      break;
+    case "chain":
+      ctx.beginPath(); ctx.moveTo(-14, 8); ctx.lineTo(-2, -7); ctx.lineTo(1, 2); ctx.lineTo(13, -10); ctx.stroke(); break;
+    case "flame":
+      ctx.beginPath(); ctx.moveTo(-15, 5); ctx.quadraticCurveTo(10, -20, 12, -9);
+      ctx.quadraticCurveTo(19, 5, 7, 11); ctx.quadraticCurveTo(-3, 10, -15, 5); ctx.fill(); break;
+    case "beam":
+      ctx.fillRect(-18, -2, 34, 4);
+      ctx.beginPath(); ctx.ellipse(-3, 0, 4, 10, 0, 0, Math.PI * 2); ctx.stroke(); break;
+    case "lob":
+      ctx.beginPath(); ctx.arc(0, 0, 10, 0, Math.PI * 2); ctx.fill();
+      ctx.fillRect(-4, -15, 8, 5); break;
+    default:
+      block(ctx, -17, -5, 30, 8, w.color);
+      ctx.fillRect(7, -3, 11, 3); ctx.fillRect(-12, 4, 6, 8);
+  }
+}
+
+/** Painted eclipse and evacuation accents. Decorative only; never overlays live combat. */
+function renderEclipseSurface(ctx: CanvasRenderingContext2D, W: number, H: number, time: number, title: boolean): void {
+  ctx.save();
+  const base = ctx.createLinearGradient(0, 0, W * 0.93, H);
+  base.addColorStop(0, "rgba(26,16,36,.94)");
+  base.addColorStop(0.56, "rgba(20,14,30,.94)");
+  base.addColorStop(1, "rgba(13,9,22,.95)");
+  ctx.fillStyle = base; ctx.fillRect(0, 0, W, H);
+  const tx = W * 0.5, ty = H * (title ? 0.29 : 0.18), r = Math.min(W * 0.33, H * 0.26);
+  const aura = ctx.createRadialGradient(tx, ty, r * 0.7, tx, ty, r * 1.95);
+  aura.addColorStop(0, "rgba(222,144,99,.13)"); aura.addColorStop(0.36, title ? "rgba(245,161,96,.23)" : "rgba(166,114,195,.08)");
+  aura.addColorStop(1, "rgba(163,110,197,0)");
+  ctx.fillStyle = aura; ctx.fillRect(tx - r * 2, ty - r * 2, r * 4, r * 4);
+  if (title) {
+    ctx.save();
+    const compactArt = W < 920 || H < 520;
+    const ringY = ty + (compactArt ? 27 : 14);
+    if (compactArt) ctx.globalAlpha = 0.57;
+    ctx.strokeStyle = "#855a5f"; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(tx + (compactArt ? 34 : 62), ringY, r * 0.92, 0.48, Math.PI * 2 - 0.65); ctx.stroke();
+    ctx.strokeStyle = "#f0ac75"; ctx.lineWidth = 1.7;
+    ctx.beginPath(); ctx.arc(tx + (compactArt ? 34 : 62), ringY, r * 0.93, 2.92, 5.37); ctx.stroke();
+    ctx.restore();
+  }
+  ctx.strokeStyle = "rgba(190,155,201,.09)"; ctx.lineWidth = 1;
+  for (let i = -H; i < W; i += 74) {
+    ctx.beginPath(); ctx.moveTo(i, H); ctx.lineTo(i + H * 0.76, 0); ctx.stroke();
+  }
+  ctx.strokeStyle = "#80617c"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(16, 29); ctx.lineTo(16, 16); ctx.lineTo(48, 16); ctx.moveTo(W - 48, 16);
+  ctx.lineTo(W - 16, 16); ctx.lineTo(W - 16, 29); ctx.stroke();
+  if (title) {
+    // Stripe punctuations and softly moving embers kept away from panel contents.
+    ctx.fillStyle = "rgba(220,162,100,.42)";
+    for (let i = 0; i < 5; i++) { ctx.fillRect(18 + i * 7, H - 19, 3, 4); ctx.fillRect(W - 22 - i * 7, H - 19, 3, 4); }
+    for (let i = 0; i < 17; i++) {
+      const x = (19 + i * 113) % W, y = (H - ((41 * i + time * (5 + i % 3)) % H));
+      ctx.globalAlpha = 0.18 + (i % 5) * 0.075;
+      ctx.fillStyle = i % 2 ? "#efb081" : "#c49fe4";
+      ctx.fillRect(x, y, 1 + (i % 3 === 0 ? 1 : 0), 2);
+    }
+  }
+  ctx.restore();
 }

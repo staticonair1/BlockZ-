@@ -39,16 +39,45 @@ export function startGame(canvas: HTMLCanvasElement): void {
   const audio = new AudioSystem();
   const input = new Input2D(canvas);
   const game = new Game(input, audio);
+  const field = document.createElement("input");
+  field.id = "mobile-profile-name";
+  field.setAttribute("aria-label", "نام کاربر");
+  field.setAttribute("enterkeyhint", "done");
+  field.dir = "auto";
+  field.type = "text";
+  field.maxLength = 24;
+  field.autocomplete = "off";
+  field.hidden = true;
+  field.addEventListener("input", () => { game.newName = field.value; });
+  field.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); game.createProfile(); field.blur(); } });
+  canvas.after(field);
+  input.profileField = field;
   audio.startMusic(0);
 
   // UI buttons consume taps before they become move/aim sticks
+  input.canUseSticks = () => game.state === "playing";
   input.uiHitTest = (x, y) => game.uiHitTest(x, y);
-  input.onPointerDown = (x, y) => { game.handleTap(x, y); };
+  input.onPointerDown = (x, y) => {
+    const screen = game.state;
+    game.handleTap(x, y);
+    if (screen !== game.state) {
+      // Ignore more taps on the previous screen before the next layout frame.
+      game.buttons = [];
+      input.clearPointers();
+    }
+  };
 
+  let oldState = game.state;
   const loop = new GameLoop({
-    update: (dt) => game.update(dt),
+    update: (dt) => {
+      if (oldState !== game.state) input.clearPointers();
+      if (game.state !== "playing" && game.state !== oldState) game.buttons = [];
+      oldState = game.state;
+      game.update(dt);
+    },
     render: () => {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (canvas.dataset.run !== game.state) canvas.dataset.run = game.state;
       render(ctx, game, 1 / 60);
       window.__GAME_READY__ = true;
     },
@@ -69,6 +98,7 @@ export function startGame(canvas: HTMLCanvasElement): void {
       loop.stop();
       window.removeEventListener("resize", resize);
       canvas.removeEventListener("touchstart", preventDefault);
+      field.remove();
       input.dispose();
       audio.dispose();
       delete window.__gameProbe;

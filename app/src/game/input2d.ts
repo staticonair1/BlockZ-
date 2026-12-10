@@ -41,7 +41,13 @@ export class Input2D {
   captureText = false;
   /** Chars typed while captureText is on. "\b" = backspace, "\n" = enter. */
   readonly textEvents: string[] = [];
-  isTouchDevice = typeof navigator !== "undefined" && (navigator.maxTouchPoints > 0 || "ontouchstart" in window);
+  isTouchDevice = typeof navigator !== "undefined" && navigator.maxTouchPoints > 0 &&
+    (window.matchMedia("(pointer: coarse)").matches || "ontouchstart" in window);
+  profileField: HTMLInputElement | null = null;
+  canUseSticks = () => true;
+  private stickX = 0;
+  private stickY = 0;
+  readonly stickRadius = Math.min(52, Math.max(32, Math.min(window.innerWidth, window.innerHeight) / 8));
 
   private held = new Set<string>();
   private unsubscribe: Array<() => void> = [];
@@ -59,6 +65,7 @@ export class Input2D {
     };
 
     on<KeyboardEvent>(window, "keydown", (e) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) e.preventDefault();
       if (this.captureText) {
         if (e.key === "Backspace") this.textEvents.push("\b");
@@ -83,6 +90,8 @@ export class Input2D {
     on<PointerEvent>(window, "pointermove", (e) => this.onPointerMoveEvt(e));
     on<PointerEvent>(window, "pointerup", (e) => this.onPointerUpEvt(e));
     on<PointerEvent>(window, "pointercancel", (e) => this.onPointerUpEvt(e));
+    on<PointerEvent>(target, "lostpointercapture", (e) => this.onPointerUpEvt(e));
+    on(window, "resize", () => this.resetAll());
     on<MouseEvent>(target, "contextmenu", (e) => e.preventDefault());
   }
 
@@ -98,29 +107,48 @@ export class Input2D {
               (this.held.has("KeyA") || this.held.has("ArrowLeft") ? 1 : 0);
     const y = (this.held.has("KeyS") || this.held.has("ArrowDown") ? 1 : 0) -
               (this.held.has("KeyW") || this.held.has("ArrowUp") ? 1 : 0);
-    // keyboard overrides stick axes only while keys are held; stick writes its own otherwise
-    if (x !== 0 || y !== 0 || !this.stick.active) {
-      this.moveX = x;
-      this.moveY = y;
-    }
+    // Keyboard has priority; releasing keys restores the current touch vector.
+    this.moveX = x || y ? x : this.stickX;
+    this.moveY = x || y ? y : this.stickY;
   }
 
   private onPointerDownEvt(e: PointerEvent): void {
-    if (e.pointerType === "touch") this.isTouchDevice = true;
-    if (e.button === 0 && e.pointerType === "mouse") {
+    if (e.button !== 0) return;
+    if (e.pointerType === "touch" || e.pointerType === "pen") this.isTouchDevice = true;
+    const uiHit = this.uiHitTest?.(e.clientX, e.clientY);
+    if (uiHit) {
+      // The callback can change screens, so classify against the previous screen.
+      this.onPointerDown?.(e.clientX, e.clientY);
+      return;
+    }
+    if (!this.canUseSticks()) return;
+    if (e.pointerType === "mouse") {
+      this.isTouchDevice = false;
       this.mouseDown = true;
       this.mouseX = e.clientX;
       this.mouseY = e.clientY;
+      return;
     }
-    this.onPointerDown?.(e.clientX, e.clientY);
-    if (this.uiHitTest?.(e.clientX, e.clientY)) return; // UI button touch: not a stick
-    if (e.pointerType !== "touch") return;
+    if (e.pointerType !== "touch" && e.pointerType !== "pen") return;
     const w = window.innerWidth;
     if (e.clientX < w / 2 && !this.stick.active) {
       this.stick = { active: true, id: e.pointerId, ox: e.clientX, oy: e.clientY, x: e.clientX, y: e.clientY };
     } else if (e.clientX >= w / 2 && !this.aim.active) {
       this.aim = { active: true, id: e.pointerId, ox: e.clientX, oy: e.clientY, x: e.clientX, y: e.clientY };
-    }
+    } else return;
+    // Keep virtual sticks alive when a thumb moves beyond the canvas edge.
+    try { this.target.setPointerCapture(e.pointerId); } catch { /* synthetic events have no real capture */ }
+  }
+
+  clearPointers(): void {
+    this.mouseDown = false;
+    this.stick.active = false;
+    this.stick.id = -1;
+    this.aim.active = false;
+    this.aim.id = -1;
+    this.stickX = 0;
+    this.stickY = 0;
+    this.recomputeAxes();
   }
 
   private onPointerMoveEvt(e: PointerEvent): void {
@@ -132,13 +160,14 @@ export class Input2D {
     if (e.pointerId === this.stick.id) {
       this.stick.x = e.clientX;
       this.stick.y = e.clientY;
-      const R = 52;
+      const R = this.stickRadius;
       let dx = (this.stick.x - this.stick.ox) / R;
       let dy = (this.stick.y - this.stick.oy) / R;
       const len = Math.hypot(dx, dy);
       if (len > 1) { dx /= len; dy /= len; }
-      this.moveX = dx;
-      this.moveY = dy;
+      this.stickX = dx;
+      this.stickY = dy;
+      this.recomputeAxes();
     } else if (e.pointerId === this.aim.id) {
       this.aim.x = e.clientX;
       this.aim.y = e.clientY;
@@ -146,12 +175,12 @@ export class Input2D {
   }
 
   private onPointerUpEvt(e: PointerEvent): void {
-    if (e.pointerType === "mouse" && e.button === 0) this.mouseDown = false;
+    if (e.pointerType === "mouse" && (e.button === 0 || e.type !== "pointerup")) this.mouseDown = false;
     if (e.pointerId === this.stick.id) {
       this.stick.active = false;
       this.stick.id = -1;
-      this.moveX = 0;
-      this.moveY = 0;
+      this.stickX = 0;
+      this.stickY = 0;
       this.recomputeAxes();
     }
     if (e.pointerId === this.aim.id) {
@@ -162,13 +191,7 @@ export class Input2D {
 
   private resetAll(): void {
     this.held.clear();
-    this.moveX = 0;
-    this.moveY = 0;
-    this.mouseDown = false;
-    this.stick.active = false;
-    this.stick.id = -1;
-    this.aim.active = false;
-    this.aim.id = -1;
+    this.clearPointers();
   }
 
   /** True once on the step the action key was pressed. */

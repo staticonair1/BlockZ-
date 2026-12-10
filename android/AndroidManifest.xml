@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.blockz.arena.survival"
+    android:versionCode="4"
+    android:versionName="1.3.0-test">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
+    <application
+        android:allowBackup="false"
+        android:label="BlockZ Survival"
+        android:icon="@drawable/blockz_icon"
+        android:theme="@style/BlockZTheme"
+        android:usesCleartextTraffic="false"
+        android:enableOnBackInvokedCallback="false"
+        android:hardwareAccelerated="true">
+        <activity
+            android:name=".MainActivity"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|density|smallestScreenSize"
+            android:windowSoftInputMode="adjustResize"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

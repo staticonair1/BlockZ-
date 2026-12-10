@@ -40,3 +40,33 @@ html, body, #root {
   color: #cde;
   font: 13px ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+
+#game-root {
+  overscroll-behavior: none;
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+}
+
+#mobile-profile-name {
+  position: absolute;
+  box-sizing: border-box;
+  background: #192430;
+  border: 1px solid #68e4c2;
+  color: #e8eef4;
+  border-radius: 12px;
+  padding: 5px 13px;
+  font: 600 18px system-ui, sans-serif;
+  text-align: center;
+  z-index: 2;
+}
+
+#mobile-profile-name[hidden] { display: none; }
+
+/* Canvas owns the custom presentation. Hide the system mouse pointer only in combat,
+   keeping a visible pointer for menus and a normal caret for the profile field. */
+#game-canvas[data-run="playing"] { cursor: none; }
+html, body, #root { background: #0e0a15; }
+#mobile-profile-name { background: #241a32; border-color: #e8ad79; color: #f3ebf2; }
+#mobile-profile-name:focus { outline: 2px solid #ffd181; outline-offset: 3px; }
