@@ -471,6 +471,7 @@ export function drawBeamFx(ctx: CanvasRenderingContext2D, x1: number, y1: number
 export type EclipsePose = "idle" | "twitch" | "coil" | "strike" | "recovery" | "phase";
 
 export interface EclipseBossOpts {
+  id?: string;
   kind: "burst" | "charge" | "venom" | "beam" | "necro";
   palette: { skin: string; skinDark: string; cloth: string; eye: string; glow: string };
   pose: EclipsePose;
@@ -523,6 +524,38 @@ export function drawEclipseBoss(ctx: CanvasRenderingContext2D, o: EclipseBossOpt
   // Silhouettes communicate behavior independently of palette: a wide ram,
   // crawling venom queen, walking cannon, transforming reactor, floating warden.
   const rage = o.enraged ? 1 : 0;
+  if (o.id === "city_final") {
+    // Siege guardian: crawler treads, a folding blast shield and a crown of sirens.
+    for (const dir of [-1, 1]) {
+      const ext = strike ? 8 : cue ? -4 : 0;
+      poly(ctx, "#121418", dir * 16, -24, dir * (44 + ext), -20,
+        dir * (46 + ext), 2, dir * 30, 8, dir * 15, 2);
+      poly(ctx, shell, dir * 27, -42, dir * (45 + ext), -33, dir * (42 + ext), -15, dir * 23, -18);
+      for (let i = 0; i < 4; i++) block(ctx, dir * (18 + i * 6) - 2, -6, 4, 8, "#343244");
+      block(ctx, dir * 17 - 2, -61, 4, 14 + 5 * rage, shell);
+      coreLight(ctx, dir * 17, -63 - 5 * rage, 2.5, edge);
+    }
+  } else if (o.id === "foundry_final") {
+    // A tall crucible with mobile exhaust vanes; they visibly spread on attack.
+    const stretch = strike ? 10 : cue ? 6 : 1;
+    for (const dir of [-1, 1]) {
+      poly(ctx, "#401829", dir * 15, -33, dir * (42 + stretch), -72, dir * (50 + stretch), -68,
+        dir * (42 + stretch), -41, dir * 28, -15, dir * 22, -9);
+      poly(ctx, "#ef8044", dir * 24, -45, dir * (44 + stretch), -68,
+        dir * (39 + stretch), -48, dir * 28, -33);
+      for (let i = 0; i < 3; i++) block(ctx, dir * (9 + i * 4) - 1, -70 - i * 4, 3, 10, "#cc603e");
+    }
+    coreLight(ctx, 0, -65, 5 + coil * 4 + rage, "#ffe098");
+  } else if (o.id === "lab_final") {
+    // Asymmetric floating hive, orb satellites and a three-prong crown.
+    for (let i = 0; i < 4; i++) {
+      const theta = o.phase * (o.enraged ? 2 : 1.15) + i * Math.PI / 2;
+      const x = Math.cos(theta) * 40, y = -31 + Math.sin(theta) * 21;
+      poly(ctx, "#3b1557", x, y - 10, x + 7, y, x + 3, y + 10, x - 6, y + 5, x - 7, y - 4);
+      if (o.shielded || cue) coreLight(ctx, x, y, 3.2, "#c8fe97");
+    }
+    poly(ctx, "#a987cb", -8, -54, -13, -68, -7, -65, 0, -78, 4, -67, 13, -73, 8, -55);
+  }
   if (o.kind === "charge") {
     const ram = strike ? 7 : cue ? -3 : 0;
     for (const dir of [-1, 1]) {
@@ -791,6 +824,82 @@ export function survivalPanorama(ctx: CanvasRenderingContext2D, x: number, y: nu
     panoramaCache.set(style,art)
   }
   ctx.drawImage(art,x,y,w,h)
+}
+
+/** Campaign-only monsters. Strong silhouettes keep each threat identifiable without relying on color. */
+export function drawCampaignInfected(ctx: CanvasRenderingContext2D, kind: string, scale: number, aim: number,
+  phase: number, mode: number, ritual: number, hurt: number): boolean {
+  const limp = Math.sin(phase * 1.8);
+  const flash = hurt > 0;
+  if (kind !== "screecher" && kind !== "brood" && kind !== "mirage" &&
+      kind !== "glacier" && kind !== "bloom" && kind !== "hunter") return false;
+  ctx.save();
+  ctx.scale(scale * (Math.cos(aim) < 0 ? -1 : 1), scale);
+  ctx.translate(0, limp * 1.25);
+  const dark = "#171522";
+  switch (kind) {
+    case "screecher": { // Bent stance and an expanding jaw warn of ranged denial.
+      const jaw = ritual > 0 ? 8 : 2;
+      poly(ctx, dark, -14, -3, -11, -21, -2, -32, 9, -34, 20, -29, 11, -16, 5, -12, 9, 0, 3, 1, -3, -9, -7, 0);
+      poly(ctx, flash ? "#ffeece" : "#b56e49", -9, -20, 0, -30, 11, -27, 16, -26 + jaw, 2, -16, -6, -8);
+      poly(ctx, "#2a2029", 4, -25, 16, -27 + jaw, 15, -21 + jaw, 4, -20);
+      coreLight(ctx, 10, -28, 1.8, "#ffe78d");
+      break;
+    }
+    case "brood": { // Humanoid shell carrying three articulated incubation sacs.
+      poly(ctx, dark, -24, -10, -18, -28, -7, -34, 6, -33, 17, -26, 18, -7, 10, 0, 3, -5, -10, 1);
+      const hue = flash ? "#fff0db" : "#995c62";
+      for (let i = 0; i < 3; i++) {
+        const x = -17 + i * 10, y = -25 - (i === 1 ? 4 : 0);
+        poly(ctx, hue, x - 4, y - 3, x + 4, y - 6, x + 8, y + 1, x + 4, y + 8, x - 2, y + 6);
+        if (ritual > 0.1) coreLight(ctx, x + 2, y, 2.2, "#fcb1d5");
+      }
+      poly(ctx, "#c29172", 3, -20, 12, -24, 21, -16, 14, -12, 5, -14);
+      block(ctx, 15, -19, 3, 2, "#fff2e1");
+      break;
+    }
+    case "mirage": { // Ghost-like broken silhouette, purposely no solid legs.
+      ctx.globalAlpha *= 0.29;
+      poly(ctx, "#76b7e5", -28, -3, -20, -14, -23, -26, -11, -34, -9, -19, -6, -14, -9, -2);
+      ctx.globalAlpha /= 0.29;
+      poly(ctx, flash ? "#f5fcff" : "#627ac3", -13, -3, -9, -18, -11, -32, -2, -42, 9, -39,
+        12, -32, 9, -25, 18, -19, 15, -10, 7, -5, 0, -9, -8, 3);
+      poly(ctx, "#232d55", -8, -31, -1, -39, 8, -35, 7, -26, -1, -22);
+      coreLight(ctx, 4, -32, 2, "#acfdff");
+      break;
+    }
+    case "glacier": { // A forward wedge, unlike the flat standard shield.
+      poly(ctx, dark, -17, -2, -14, -24, -10, -35, 0, -43, 7, -35, 11, -20, 7, -5, 0, 0);
+      poly(ctx, flash ? "#f3fcff" : "#536c88", -10, -19, -7, -34, 1, -36, 8, -22, 6, -10, -9, -9);
+      poly(ctx, "#7fdae3", 5, -27, 13, -39, 24, -29, 28, -14, 17, -6, 10, -13);
+      poly(ctx, "#275971", 14, -13, 19, -31, 24, -29, 26, -15, 19, -9);
+      block(ctx, 2, -29, 5, 2, "#f2fcff");
+      break;
+    }
+    case "bloom": { // Flowering pressure-pod outline; quick flare during fuse.
+      const flare = flash ? 7 : limp * 2;
+      poly(ctx, dark, -19, -6, -16, -19, -7, -32, 7, -32, 18, -23, 21, -10, 14, -3, 8, -6, 0, 2, -7, -5);
+      for (let i = 0; i < 5; i++) {
+        const a = i * Math.PI * 2 / 5 + 0.45;
+        const x = Math.cos(a) * (12 + flare), y = -20 + Math.sin(a) * (11 + flare * 0.7);
+        poly(ctx, flash ? "#ffae91" : "#b36acc", x, y - 5, x + 4, y, x + 1, y + 5, x - 4, y + 3);
+      }
+      coreLight(ctx, 3, -21, flash ? 6 : 3.4, flash ? "#ff987b" : "#dae987");
+      break;
+    }
+    case "hunter": { // Kneels to wind up, then extends a double sickle.
+      ctx.scale(mode === 2 ? 1.23 : 1, mode === 1 ? 0.84 : 1);
+      poly(ctx, dark, -18, -3, -11, -26, 0, -37, 10, -36, 16, -30, 12, -17, 7, -6, 9, 2, 1, -2, -4, -15, -10, 0);
+      poly(ctx, flash ? "#ffada8" : "#904967", -12, -12, -7, -28, 1, -34, 11, -31, 8, -20, 4, -12);
+      const extension = mode === 2 ? 8 : 0;
+      poly(ctx, "#f16a7b", 7, -20, 19 + extension, -23, 28 + extension, -17, 23 + extension, -16, 15, -17, 8, -11);
+      poly(ctx, "#bd4f69", 9, -13, 20 + extension, -12, 23 + extension, -6, 19, -7, 9, -9);
+      coreLight(ctx, 8, -29, 2.1, mode === 1 ? "#ffdb62" : "#ffa46b");
+      break;
+    }
+  }
+  ctx.restore();
+  return true;
 }
 
 export function drawSurvivalInfected(ctx: CanvasRenderingContext2D, kind: 'carrier' | 'lurker' | 'spitter' | 'stalker' | 'shielder', scale: number, aim: number,

@@ -253,7 +253,7 @@ export const WEAPONS: WeaponDef[] = [
 
 export type ZombieKind =
   | "walker" | "runner" | "crawler" | "spitter"
-  | "brute" | "exploder" | "tank" | "summoner" | "ghost" | "stalker" | "warden" | "lurker" | "carrier" | "shielder" | "boss";
+  | "brute" | "exploder" | "tank" | "summoner" | "ghost" | "stalker" | "warden" | "lurker" | "carrier" | "shielder" | "screecher" | "brood" | "mirage" | "glacier" | "bloom" | "hunter" | "boss";
 
 export interface ZombieDef {
   kind: ZombieKind;
@@ -355,6 +355,36 @@ export const ZOMBIES: Record<ZombieKind, ZombieDef> = {
     hp: 72, speed: 54, damage: 14, hitCooldown: 0.95, radius: 20,
     coins: [4, 7], gemChance: 0.1, score: 34, minWave: 3, weight: (w) => 1.6 + w * 0.17,
     colors: { skin: "#5c6d7e", skinDark: "#394857", cloth: "#283340", eye: "#ff9f43" },
+  },
+  screecher: {
+    kind: "screecher", faName: "جیغ‌کش", hp: 39, speed: 59, damage: 14, hitCooldown: 1.15,
+    radius: 16, coins: [4, 7], gemChance: 0.07, score: 44, minWave: 21, weight: () => 0,
+    colors: { skin: "#e5aa6f", skinDark: "#895237", cloth: "#412e42", eye: "#fff2c2" },
+  },
+  brood: {
+    kind: "brood", faName: "مادرِ لارو", hp: 86, speed: 53, damage: 16, hitCooldown: 1.10,
+    radius: 23, coins: [6, 9], gemChance: 0.10, score: 58, minWave: 33, weight: () => 0,
+    colors: { skin: "#bf8857", skinDark: "#744728", cloth: "#512942", eye: "#fcb1d5" },
+  },
+  mirage: {
+    kind: "mirage", faName: "سراب‌رو", hp: 34, speed: 129, damage: 16, hitCooldown: 1.00,
+    radius: 14, coins: [4, 7], gemChance: 0.09, score: 51, minWave: 47, weight: () => 0,
+    colors: { skin: "#7ed3ff", skinDark: "#437393", cloth: "#272e5f", eye: "#c5efff" },
+  },
+  glacier: {
+    kind: "glacier", faName: "یخ‌زره", hp: 99, speed: 66, damage: 18, hitCooldown: 0.98,
+    radius: 23, coins: [5, 9], gemChance: 0.12, score: 64, minWave: 54, weight: () => 0,
+    colors: { skin: "#7bc9d4", skinDark: "#316477", cloth: "#243847", eye: "#fcffff" },
+  },
+  bloom: {
+    kind: "bloom", faName: "شکوفهٔ سمی", hp: 38, speed: 111, damage: 26, hitCooldown: 9,
+    radius: 16, coins: [4, 7], gemChance: 0.08, score: 49, minWave: 65, weight: () => 0,
+    colors: { skin: "#d197e8", skinDark: "#663c78", cloth: "#48375d", eye: "#eeff90" },
+  },
+  hunter: {
+    kind: "hunter", faName: "شکارچیِ سپیده", hp: 52, speed: 145, damage: 19, hitCooldown: 0.84,
+    radius: 16, coins: [6, 8], gemChance: 0.14, score: 68, minWave: 82, weight: () => 0,
+    colors: { skin: "#bd5a71", skinDark: "#622c48", cloth: "#482039", eye: "#ffe291" },
   },
   boss: {
     kind: "boss", faName: "باس",
@@ -649,7 +679,8 @@ export function waveComposition(wave: number): Array<{ kind: ZombieKind; weight:
   const comp: Array<{ kind: ZombieKind; weight: number }> = [];
   for (const kind of ZOMBIE_KINDS) {
     const def = ZOMBIES[kind];
-    if (wave >= def.minWave) comp.push({ kind, weight: def.weight(wave) });
+    const weight = def.weight(wave);
+    if (wave >= def.minWave && weight > 0) comp.push({ kind, weight });
   }
   return comp;
 }

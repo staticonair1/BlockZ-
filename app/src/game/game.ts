@@ -8,7 +8,7 @@ import {
   CHARACTERS, WEAPONS, ZOMBIES, UPGRADES, PERKS, TALENTS, BOSSES, SYNERGY_META,
   type CharacterDef, type WeaponDef, type ZombieDef, type ZombieKind, type UpgradeDef,
   type BossDef, type MapDef, type PerkDef, type TalentDef,
-  waveScale, waveComposition, isBossWave, waveSize, upgradeCost, bossForWave,
+  waveScale, isBossWave, waveSize, upgradeCost, bossForWave,
   stageForWave, mapForStage, xpNeed,
 } from "./data";
 import {
@@ -27,9 +27,11 @@ import type { AudioSystem } from "./audio";
 import { storage } from "./storage";
 import { bossPath, circleEntry, rectEntry, wavePressure, updateMastery, ORBITAL_KILLS, ORBITAL_MIN_WAVE } from "./escalation";
 
+import { CAMPAIGN_MAPS, CAMPAIGN_WAVES, campaignRole, campaignWave } from "./campaign";
+
 export type UiState =
   | "profile" | "profileNew" | "title" | "select" | "arsenal" | "talents" | "settings"
-  | "perk" | "playing" | "shop" | "paused" | "gameover";
+  | "perk" | "playing" | "shop" | "paused" | "gameover" | "confirmRestart";
 
 const ARENA_W = 2600;
 const ARENA_H = 1800;
@@ -239,6 +241,13 @@ export class Game {
   private runSeed = 0;
   private waveEvent: WaveEvent = "normal";
   waveEventLabel = "";
+  waveEventDescription = "";
+  campaignMap = 1;
+  selectedCampaignMap = 1;
+  campaignWon = false;
+  private clearedCampaignMaps = 0;
+  private campaignPlan = campaignWave(0, 1, 0);
+  private bankedEconomy: Pick<ProfileSave, "coins" | "gems" | "level" | "xp" | "talentPoints" | "totalKills"> | null = null;
   fieldObjective: FieldObjective | null = null;
   powerRoute: PowerRouteChoice = "none";
   shotRecoilT = 0;
@@ -249,6 +258,8 @@ export class Game {
   private mastery = 0;
   private killsAtWaveStart = 0;
   private pressure = wavePressure(1, 0, 0);
+  private finalBossPhase = 0;
+  private finalBossChain = 0;
   private bossRoute: { x: number; y: number }[] = [];
   private routeClock = 0;
   private routeGoal = { x: 0, y: 0 };
@@ -385,12 +396,18 @@ export class Game {
     this.tutorialSeen = !!d.tutorialSeen;
     this.profileName = p.name;
     this.profileColor = p.color;
+    this.clearedCampaignMaps = Number.isInteger(d.clearedCampaignMaps) ? Math.min(3, Math.max(0, d.clearedCampaignMaps!)) : 0;
+    this.bankedEconomy = null;
+    this.campaignWon = false;
     this.checkpoint = this.profiles.readCheckpoint(p.id);
+    this.selectedCampaignMap = this.checkpointMap() || this.maxCampaignMap();
+    this.campaignMap = this.selectedCampaignMap;
   }
 
   save(): void {
     const p = this.profiles.current;
     if (!p) return;
+    if (this.state === "perk" || this.state === "shop") this.captureCheckpoint(this.wave + 1);
     const d: ProfileSave = {
       coins: this.wallet.coins,
       gems: this.wallet.gems,
@@ -407,15 +424,18 @@ export class Game {
       runs: 0,
       introSeen: this.introSeen,
       tutorialSeen: this.tutorialSeen,
+      clearedCampaignMaps: this.clearedCampaignMaps,
+      campaignCheckpoint: this.checkpoint,
+      ...(this.bankedEconomy ?? {}),
     };
     this.profiles.writeSave(p.id, d);
   }
 
   switchProfile(id: string): void {
     this.profiles.switchTo(id);
+    this.state = "title";
     this.loadProfile();
     this.save();
-    this.state = "title";
     this.audio.sfx("ui");
   }
 
@@ -435,8 +455,9 @@ export class Game {
 
   buyTalent(def: TalentDef): boolean {
     const lvl = this.talentLevel(def.id);
-    if (lvl >= def.max || this.talentPoints < 1) return false;
+    if (lvl >= def.max || this.talentPoints < 1 || (this.bankedEconomy && this.bankedEconomy.talentPoints < 1)) return false;
     this.talentPoints--;
+    if (this.bankedEconomy) this.bankedEconomy.talentPoints--;
     this.talents[def.id] = lvl + 1;
     this.audio.sfx("talent");
     this.save();
@@ -605,21 +626,48 @@ export class Game {
 
   // ------------------------------------------------------------ run lifecycle
 
+  maxCampaignMap(): number { return Math.min(CAMPAIGN_MAPS.length, this.clearedCampaignMaps + 1); }
+  completedCampaignMaps(): number { return this.clearedCampaignMaps; }
+  selectCampaignMap(id: number): boolean {
+    if (!Number.isInteger(id) || id < 1 || id > this.maxCampaignMap()) return false;
+    this.selectedCampaignMap = id;
+    return true;
+  }
+  checkpointWave(): number { return this.checkpoint?.wave ?? 0; }
+  checkpointMap(): number { return this.checkpoint ? this.checkpoint.campaignMap ?? 1 : 0; }
+
+  requestStartRun(): void {
+    if (this.checkpoint) {
+      this.focusedBtnIdx = -1;
+      this.buttons = [];
+      this.state = "confirmRestart";
+    } else this.startRun();
+  }
+
+  private restoreBankedEconomy(): void {
+    if (!this.bankedEconomy) return;
+    const c = this.bankedEconomy;
+    this.wallet.coins = c.coins; this.wallet.gems = c.gems;
+    this.level = c.level; this.xp = c.xp; this.talentPoints = c.talentPoints;
+    this.totalKills = c.totalKills;
+    this.bankedEconomy = null;
+  }
+
   startRun(): void {
-    this.setCheckpoint(null);
+    this.restoreBankedEconomy();
+    this.campaignMap = Number.isInteger(this.selectedCampaignMap) && this.selectedCampaignMap >= 1 && this.selectedCampaignMap <= this.maxCampaignMap() ? this.selectedCampaignMap : 1;
     this.runSeed = (Math.random() * 0x7fffffff) | 0;
     this.resetRun(this.selectedChar, this.selectedWeapon);
     this.nextWave();
   }
 
-  checkpointWave(): number { return this.checkpoint?.wave ?? 0; }
-
   resumeRun(): boolean {
     const c = this.checkpoint;
-    if (!c || !["title", "select", "gameover"].includes(this.state)) return false;
-    // One restart per checkpoint. Persistent currency/XP stays on the profile;
-    // playing a checkpoint again cannot repeatedly replay its reward.
-    this.setCheckpoint(null);
+    const campaignMap = this.checkpointMap();
+    if (!c || campaignMap > this.maxCampaignMap() || !["title", "select", "gameover"].includes(this.state)) return false;
+    this.restoreBankedEconomy();
+    this.campaignMap = campaignMap;
+    this.selectedCampaignMap = campaignMap;
     this.runSeed = c.seed;
     this.resetRun(c.charId, c.weaponId);
     this.wave = c.wave - 1;
@@ -628,39 +676,67 @@ export class Game {
     const valid = UPGRADES.filter(u => Number.isInteger(c.upgrades[u.id]) && c.upgrades[u.id] >= 0);
     this.upgrades = Object.fromEntries(valid.map(u => [u.id, Math.min(u.max, c.upgrades[u.id])]));
     this.perks = new Set(c.perks.filter(id => PERKS.some(p => p.id === id)));
+    if (this.primary && typeof c.primaryAmmo === "number" && Number.isFinite(c.primaryAmmo)) {
+      this.primary.ammo = Math.min(this.primary.def.magSize, Math.max(0, Math.floor(c.primaryAmmo)));
+    }
     const secondary = WEAPONS.find(w => w.id === c.secondaryId);
     if (secondary && c.secondaryAmmo > 0) {
       this.secondary = this.makeSlot(secondary, true);
       this.secondary.ammo = Math.min(secondary.magSize, c.secondaryAmmo);
       this.usingSecondary = !!c.secondarySelected;
     }
+    if (typeof c.x === "number" && Number.isFinite(c.x)) this.px = Math.max(30, Math.min(ARENA_W - 30, c.x));
+    if (typeof c.y === "number" && Number.isFinite(c.y)) this.py = Math.max(30, Math.min(ARENA_H - 30, c.y));
+    this.targetGridPower = c.powerRoute === "safe" ? 0.58 : c.powerRoute === "risky" ? 0.80 : 0.08;
+    this.gridPower = this.targetGridPower;
+    this.bestCombo = typeof c.bestCombo === "number" && Number.isFinite(c.bestCombo) ? Math.max(0, c.bestCombo) : 0;
     this.powerRoute = c.powerRoute === "safe" || c.powerRoute === "risky" ? c.powerRoute : "none";
     this.mastery = typeof c.mastery === "number" && Number.isFinite(c.mastery) ? Math.min(1, Math.max(0, c.mastery)) : 0;
     this.orbitalCharge = typeof c.orbitalCharge === "number" && Number.isFinite(c.orbitalCharge) ?
       Math.min(ORBITAL_KILLS, Math.max(0, Math.floor(c.orbitalCharge))) : 0;
-    this.nextWave();
+    const between = c.version === 2 ? c.intermission : undefined;
+    if (between && this.wave >= 1 && (between.state === "perk" || between.state === "shop")) {
+      const offerIds = Array.isArray(between.offerIds) ? between.offerIds.slice(0, 3) : [];
+      this.shopOffers = offerIds.flatMap(id => UPGRADES.filter(u => u.id === id));
+      if (!this.shopOffers.length) this.generateShopOffers();
+      const perkIds = Array.isArray(between.perkIds) ? between.perkIds.slice(0, 3) : [];
+      this.perkChoices = perkIds.flatMap(id => PERKS.filter(p => p.id === id && !this.perks.has(id)));
+      const sane = (n: number) => Number.isInteger(n) ? Math.min(1000, Math.max(0, n)) : 0;
+      this.shopRerolls = sane(between.rerolls);
+      this.healsBought = sane(between.heals); this.cratesBought = sane(between.crates);
+      this.shopTradeDone = between.weaponTrade === true;
+      this.state = between.state === "perk" && this.perkChoices.length ? "perk" : "shop";
+      this.save();
+    } else this.nextWave();
     return true;
   }
 
   private setCheckpoint(value: RunCheckpoint | null): void {
     this.checkpoint = value;
-    if (this.profiles.current) this.profiles.writeCheckpoint(this.profiles.current.id, value);
   }
 
-  private saveCheckpoint(): void {
-    if (!this.primary || !isBossWave(this.wave) || this.hp <= 0) return;
+  private captureCheckpoint(wave: number): void {
+    if (!this.primary || wave < 1 || wave > CAMPAIGN_WAVES || this.hp <= 0) return;
     this.setCheckpoint({
-      version: 1, wave: this.wave + 1, seed: this.runSeed,
-      charId: this.char.id, weaponId: this.primary.def.id,
+      version: 2, campaignMap: this.campaignMap, wave, seed: this.runSeed,
+      charId: this.char.id, weaponId: this.primary.def.id, primaryAmmo: this.primary.ammo,
       secondaryId: this.secondary?.def.id ?? null,
       secondaryAmmo: this.secondary?.ammo ?? 0, secondarySelected: this.usingSecondary,
       hp: this.hp, maxHp: this.maxHp, score: this.score, kills: this.kills,
+      x: this.px, y: this.py, bestCombo: this.bestCombo,
       upgrades: { ...this.upgrades }, perks: [...this.perks],
       powerRoute: this.powerRoute, mastery: this.mastery, orbitalCharge: this.orbitalCharge,
+      ...((this.state === "perk" || this.state === "shop") ? {
+        intermission: {
+          state: this.state, perkIds: this.perkChoices.map(p => p.id), offerIds: this.shopOffers.map(u => u.id),
+          rerolls: this.shopRerolls, heals: this.healsBought, crates: this.cratesBought, weaponTrade: this.shopTradeDone,
+        },
+      } : {}),
     });
   }
 
   private resetRun(charId: string, weaponId: string): void {
+    this.campaignWon = false;
     this.char = CHARACTERS.find((c) => c.id === charId) ?? CHARACTERS[0];
     const wdef = WEAPONS.find((w) => w.id === weaponId) ?? WEAPONS[0];
     this.px = ARENA_W / 2; this.py = ARENA_H / 2;
@@ -700,17 +776,14 @@ export class Game {
     this.bossIntroT = 0;
     this.storyBanner = null;
     this.introT = this.introSeen ? 0 : 7.2;
-    if (!this.introSeen) {
-      this.introSeen = true;
-      this.save();
-    }
+    if (!this.introSeen) this.introSeen = true;
     this.seenAimHint = this.tutorialSeen;
     this.seenDashHint = this.tutorialSeen;
     this.focusedBtnIdx = -1;
     this.input.clearPointers?.();
     this.wave = 0;
     this.stage = 1;
-    this.map = mapForStage(1);
+    this.map = CAMPAIGN_MAPS[this.campaignMap - 1].arena;
     this.obstacles = this.map.obstacles;
     this.applyMapDecor();
     this.kills = 0;
@@ -752,14 +825,25 @@ export class Game {
   }
 
   private nextWave(): void {
+    if (this.wave >= CAMPAIGN_WAVES) return;
     this.wave++;
+    this.campaignPlan = campaignWave(this.campaignMap - 1, this.wave, this.runSeed);
+    // Expiring effects do not carry across a wave entrance.
+    this.hurt = 0; this.iframes = 0; this.sinceHurt = 0; this.regenAcc = 0;
+    this.pvx = 0; this.pvy = 0; this.aim = -Math.PI / 2;
+    this.dashCd = 0; this.dashT = 0; this.dashArmed = 0;
+    this.shieldT = 0; this.powerDmgT = 0; this.powerRateT = 0; this.powerSpeedT = 0;
+    this.vacuumT = 0; this.doublerT = 0; this.nukeFlash = 0; this.orbitalRing = 0;
+    this.coilT = 0; this.critEchoCd = 0; this.comboCount = 0; this.comboTimer = 0;
+    for (const weapon of [this.primary, this.secondary]) if (weapon) { weapon.fireT = 0; weapon.reloadT = 0; }
     this.killsAtWaveStart = this.kills;
     this.orbitalUsed = false;
     const build = Math.min(1, (this.dmgMul() - 1) * 0.32 + (this.rateMul() - 1) * 0.38 +
       this.extraPierce() * 0.07 + this.extraProjectiles() * 0.12 + ((this.upgrades.shrapnel ?? 0) + (this.upgrades.chain_arc ?? 0)) * 0.065);
-    this.pressure = wavePressure(this.wave, this.mastery, build);
-    this.waveEvent = this.eventForWave(this.wave);
-    this.waveEventLabel = EVENT_LABEL[this.waveEvent];
+    this.pressure = wavePressure(this.campaignPlan.threatWave, this.mastery, build);
+    this.waveEvent = this.campaignPlan.event.kind;
+    this.waveEventLabel = this.campaignPlan.event.label;
+    this.waveEventDescription = this.campaignPlan.event.desc;
     this.fieldObjective = null;
     this.rushOffer = null;
     this.fieldPlan = fieldSchedule(this.runSeed, this.wave);
@@ -772,18 +856,22 @@ export class Game {
     this.spawnedThisWave = 0;
     this.carrierReinforcements = carrierBudget(this.wave);
     const newStage = stageForWave(this.wave);
-    if (newStage !== this.stage) {
-      this.stage = newStage;
-      this.map = mapForStage(this.stage);
-      this.obstacles = this.map.obstacles;
+    const oldMap = this.map;
+    this.stage = newStage;
+    this.map = this.campaignPlan.map;
+    this.obstacles = this.map.obstacles;
+    if (oldMap.id !== this.map.id) {
       this.applyMapDecor();
       this.stageBannerT = 3.2;
-      this.px = ARENA_W / 2; this.py = ARENA_H / 2;
-      this.collideObstaclesPlayer();
       this.audio.sfx("wave");
     }
-    this.zombiesLeft = isBossWave(this.wave) ? Math.round((waveSize(this.wave) + this.pressure.reserves * 0.48) * 0.46) :
-      Math.round((waveSize(this.wave) + this.pressure.reserves) * (this.waveEvent === "rush" ? 1.10 : 1));
+    this.collideObstaclesPlayer();
+    this.updateCamera(1);
+    this.bossRef = null;
+    this.bossAlive = false;
+    this.bossDefeated = false;
+    this.zombiesLeft = isBossWave(this.wave) ? Math.round((waveSize(this.campaignPlan.threatWave) + this.pressure.reserves * 0.48) * 0.46) :
+      Math.round((waveSize(this.campaignPlan.threatWave) + this.pressure.reserves) * this.campaignPlan.event.density);
     this.spawnT = 0.76;
     this.resetCrateCost();
     this.waveBannerT = 2.4;
@@ -795,7 +883,7 @@ export class Game {
     if (isBossWave(this.wave)) {
       this.spawnBoss();
       this.bossIntroT = 2.5;
-      const boss = this.bossRef?.boss;
+      const boss = this.campaignPlan.boss ?? bossForWave(this.wave);
       if (boss) this.setStoryBanner("هشدار: " + boss.faName, boss.desc, boss.colors.glow, 4.4);
       this.audio.sfx("boss");
       this.audio.sfx("alert");
@@ -804,14 +892,12 @@ export class Game {
       this.audio.sfx("wave");
       this.audio.startMusic(1);
     }
-  }
-
-  private eventForWave(wave: number): WaveEvent {
-    if (wave < 3 || isBossWave(wave)) return "normal";
-    if (wave === 3) return "rush";
-    const x = Math.imul(this.runSeed ^ Math.imul(wave, 0x45d9f3b), 0x45d9f3b);
-    const y = ((x >>> 16) ^ x) >>> 0;
-    return (["normal", "rush", "flank", "bounty", "toxic"] as const)[y % 5];
+    this.captureCheckpoint(this.wave);
+    this.bankedEconomy = {
+      coins: this.wallet.coins, gems: this.wallet.gems, level: this.level, xp: this.xp,
+      talentPoints: this.talentPoints, totalKills: this.totalKills,
+    };
+    this.save();
   }
 
   // ------------------------------------------------------------ update
@@ -854,7 +940,7 @@ export class Game {
         if (this.input.consume("Space") || this.input.consume("Enter")) { this.audio.sfx("ui"); this.state = "select"; }
         break;
       case "select":
-        if (this.input.consume("Space") || this.input.consume("Enter")) this.startRun();
+        if (this.input.consume("Space") || this.input.consume("Enter")) this.requestStartRun();
         break;
       case "profileNew": this.updateProfileNew(); break;
       case "paused": if (this.input.consume("Space")) this.togglePause(); break;
@@ -905,6 +991,9 @@ export class Game {
     } else if (this.state === "talents" && this.prevState === "paused") {
       this.audio.sfx("ui");
       this.state = "paused";
+    } else if (this.state === "confirmRestart") {
+      this.focusedBtnIdx = -1;
+      this.state = "select";
     } else if (this.state === "arsenal" || this.state === "select" || this.state === "talents") {
       this.audio.sfx("ui");
       this.state = "title";
@@ -1155,7 +1244,7 @@ export class Game {
         for (let i = 0; i < pack; i++) if (this.spawnZombie()) spawned++;
         this.zombiesLeft -= spawned;
         const factor = this.surgeRemaining > 0 ? 0.73 : 1;
-        this.spawnT = pack > 0 ? Math.max(0.39, 1.05 - this.wave * 0.041) * (0.82 + Math.random() * 0.35) * factor * this.pressure.interval : 0.26;
+        this.spawnT = pack > 0 ? Math.max(0.39, 1.05 - this.wave * 0.041) * (0.82 + Math.random() * 0.35) * factor * this.pressure.interval * this.campaignPlan.event.tempo : 0.26;
       }
     }
 
@@ -1255,7 +1344,7 @@ export class Game {
     if (objective.kind === "relay") {
       const radius = objective.radius + 22;
       for (const z of this.zombies) {
-        if (!z.alive || z.spawnT > 0 || (z.kind === "lurker" && z.mode < 2)) continue;
+        if (!z.alive || z.spawnT > 0 || (campaignRole(z.kind) === "lurker" && z.mode < 2)) continue;
         if (activeNearby < 2 && (z.x - objective.x) ** 2 + (z.y - objective.y) ** 2 < radius * radius) activeNearby++;
         if (objective.alt && altNearby < 2 && (z.x - objective.alt.x) ** 2 + (z.y - objective.alt.y) ** 2 < (objective.alt.radius + 20) ** 2) altNearby++;
         if (activeNearby >= 2 && (!objective.alt || altNearby >= 2)) break;
@@ -1327,7 +1416,10 @@ export class Game {
   }
 
   private onWaveClear(): void {
+    if (this.state !== "playing" || this.hp <= 0 || this.zombiesLeft !== 0 ||
+        this.zombies.some(z => z.alive) || (this.wave === CAMPAIGN_WAVES && !this.bossDefeated)) return;
     this.input.clearPointers?.();
+    this.bankedEconomy = null;
     if (this.fieldObjective?.state === "active") {
       this.fieldObjective.state = "failed";
       this.fieldObjective.contested = false;
@@ -1353,9 +1445,18 @@ export class Game {
     for (const b of this.ebullets) b.alive = false;
     this.score += 100 * this.wave;
     if (this.wave > this.bestWave) this.bestWave = this.wave;
-    this.save();
     this.audio.sfx("win");
-    if (isBossWave(this.wave)) this.saveCheckpoint();
+    if (this.wave === CAMPAIGN_WAVES) {
+      this.campaignWon = true;
+      if (this.campaignMap === this.clearedCampaignMaps + 1) this.clearedCampaignMaps++;
+      this.selectedCampaignMap = Math.min(this.campaignMap + 1, this.maxCampaignMap());
+      this.setCheckpoint(null);
+      this.state = "gameover";
+      this.highScore = Math.max(this.highScore, this.score);
+      this.save();
+      this.audio.startMusic(0);
+      return;
+    }
     this.generateShopOffers();
     // perk choice (owned perks excluded; up to 6 perks per run)
     const available = PERKS.filter((p) => !this.perks.has(p.id));
@@ -1370,6 +1471,7 @@ export class Game {
     } else {
       this.state = "shop";
     }
+    this.save();
   }
 
   pickPerk(def: PerkDef): void {
@@ -1379,14 +1481,14 @@ export class Game {
     this.perkChoices = [];
     if (this.shopOffers.length === 0) this.generateShopOffers();
     this.state = "shop";
-    if (isBossWave(this.wave)) this.saveCheckpoint();
+    this.save();
   }
 
   closeShop(): void {
     if (this.state !== "shop") return;
     this.input.clearPointers?.();
     this.audio.sfx("ui");
-    if (isBossWave(this.wave)) this.saveCheckpoint();
+    this.bankedEconomy = null;
     this.state = "playing";
     this.nextWave();
   }
@@ -1622,7 +1724,7 @@ export class Game {
   }
 
   private isShieldFrontalHit(z: Zombie, hitAngle?: number): boolean {
-    if (z.kind !== "shielder" || hitAngle === undefined) return false;
+    if (campaignRole(z.kind) !== "shielder" || hitAngle === undefined) return false;
     return Math.cos(hitAngle - (z.facing + Math.PI)) > 0.28;
   }
 
@@ -1633,7 +1735,7 @@ export class Game {
       this.audio.sfx("empty");
       return;
     }
-    if (z.kind === "lurker" && z.mode === 0) this.wakeLurker(z);
+    if (campaignRole(z.kind) === "lurker" && z.mode === 0) this.wakeLurker(z);
     let final = dmg * (z.wardT > 0 && !z.boss ? 0.72 : 1);
     const shieldBlocked = this.isShieldFrontalHit(z, hitAngle);
     if (shieldBlocked) {
@@ -1677,7 +1779,7 @@ export class Game {
         this.addText(z.x, z.y - z.def.radius * 2 - 38, "پژواک +۱", "#ffd24d");
       }
     }
-    const resist = z.kind === "brute" || z.kind === "boss" ? 0.25 : z.kind === "tank" || z.kind === "shielder" ? 0.15 : z.kind === "ghost" ? 0.4 : 1;
+    const resist = campaignRole(z.kind) === "brute" || campaignRole(z.kind) === "boss" ? 0.25 : campaignRole(z.kind) === "tank" || campaignRole(z.kind) === "shielder" ? 0.15 : campaignRole(z.kind) === "ghost" ? 0.4 : 1;
     z.kbx += kbx * resist;
     z.kby += kby * resist;
     this.audio.sfx("zombie_hit");
@@ -1826,7 +1928,7 @@ export class Game {
       if (this.wave < ORBITAL_MIN_WAVE && Math.random() < 0.10) this.dropPickup(z.x, z.y, "nuke", 0);
       if (Math.random() < 0.1) this.dropPickup(z.x, z.y, "doubler", 0);
     }
-    if (z.kind === "tank" && Math.random() < 0.25) this.dropPickup(z.x, z.y, "vacuum", 0);
+    if (campaignRole(z.kind) === "tank" && Math.random() < 0.25) this.dropPickup(z.x, z.y, "vacuum", 0);
   }
 
   private dropBossLoot(z: Zombie): void {
@@ -1918,23 +2020,25 @@ export class Game {
     z.bossSide = 1; z.bossFollowup = false; z.bossTargetDist = 0; z.bossAnchor = null; z.anchorOwner = null;
     z.ritualPulse = 0; z.wardT = 0; z.markT = 0;
     z.facing = Math.atan2(this.py - y, this.px - x);
-    z.minionsLeft = kind === "carrier" ? 2 : kind === "summoner" ? 4 : 0;
+    const role = campaignRole(kind);
+    z.minionsLeft = kind === "brood" ? 3 : role === "carrier" ? 2 : role === "summoner" ? 4 : 0;
     z.bossBurstsLeft = 0; z.bossBeatT = 0; z.bossPhaseAngle = 0;
     if (kind === "lurker") z.bs = 5.6 + Math.random() * 2.7;
-    if (kind === "stalker") z.bs = 1.1 + Math.random() * 0.6;
-    if (kind === "carrier") z.shootCd = 2.0 + Math.random() * 1.8;
+    if (role === "stalker") z.bs = kind === "hunter" ? 0.65 + Math.random() * 0.4 : 1.1 + Math.random() * 0.6;
+    if (role === "carrier") z.shootCd = kind === "brood" ? 1.3 + Math.random() * 1.2 : 2.0 + Math.random() * 1.8;
   }
 
   private spawnZombie(): boolean {
     const z = obtain(this.zombies);
     if (!z) return false;
-    const comp = waveComposition(this.wave);
+    const comp = this.campaignPlan.composition;
     let total = 0;
     const weight = (c: { kind: ZombieKind; weight: number }) => {
-      if (this.waveEvent === "rush" && (c.kind === "runner" || c.kind === "crawler")) return c.weight * 2.45;
-      if (this.waveEvent === "flank" && (c.kind === "stalker" || c.kind === "runner")) return c.weight * 2.45;
-      if (this.waveEvent === "toxic" && (c.kind === "spitter" || c.kind === "warden")) return c.weight * 2.9;
-      if (c.kind === "stalker" || c.kind === "shielder" || c.kind === "warden" || c.kind === "lurker")
+      const role = campaignRole(c.kind);
+      if (this.waveEvent === "rush" && (role === "runner" || role === "crawler")) return c.weight * 2.45;
+      if (this.waveEvent === "flank" && (role === "stalker" || role === "runner")) return c.weight * 2.45;
+      if (this.waveEvent === "toxic" && (role === "spitter" || role === "warden")) return c.weight * 2.9;
+      if (role === "stalker" || role === "shielder" || role === "warden" || role === "lurker")
         return c.weight * this.pressure.specialistWeight;
       return c.weight;
     };
@@ -1942,14 +2046,16 @@ export class Game {
     let r = Math.random() * total;
     let kind: ZombieKind = "walker";
     for (const c of comp) { r -= weight(c); if (r <= 0) { kind = c.kind; break; } }
+    const featured = comp.find(c => campaignRole(c.kind) !== c.kind && this.wave === Math.max(12, ZOMBIES[c.kind].minWave - (this.campaignMap - 1) * 9));
+    if (featured && this.spawnedThisWave === 0) kind = featured.kind;
     if (this.wave === 2 && this.spawnedThisWave === 1) kind = "lurker";
     if (this.wave === 3 && this.spawnedThisWave === 2) kind = "shielder";
     if (this.wave === 4 && this.spawnedThisWave === 2) kind = "carrier";
-    if (kind === "carrier" && this.zombies.filter(o => o !== z && o.alive && o.kind === "carrier").length >= MAX_ACTIVE_CARRIERS) kind = "walker";
+    if (campaignRole(kind) === "carrier" && this.zombies.filter(o => o !== z && o.alive && campaignRole(o.kind) === "carrier").length >= MAX_ACTIVE_CARRIERS) kind = "walker";
     const def = ZOMBIES[kind];
     const pos = this.ingressSpawnPos();
     this.spawnedThisWave++;
-    const scale = waveScale(this.wave);
+    const scale = waveScale(this.campaignPlan.threatWave);
     this.placeZombie(z, def, kind, pos.x, pos.y, scale.hpMul, scale.speedMul);
     if (this.pressure.intensity > 0 && (kind === "runner" || kind === "stalker" || kind === "ghost"))
       z.speed *= 1 + this.pressure.intensity * 0.39;
@@ -1977,10 +2083,11 @@ export class Game {
     const z = obtain(this.zombies);
     if (!z) return;
     const def = ZOMBIES.boss;
-    const boss = bossForWave(this.wave);
-    const tier = this.wave / 5;
+    const boss = this.campaignPlan.boss ?? bossForWave(this.wave);
+    const tier = Math.max(1, this.campaignPlan.threatWave / 5);
     const pos = this.bossIngress(boss.radius);
     this.bossRoute = []; this.routeClock = 0;
+    this.finalBossPhase = 0; this.finalBossChain = 0;
     this.placeZombie(z, def, "boss", pos.x, pos.y, 1, 1);
     z.boss = boss;
     z.def = { ...def, radius: boss.radius, damage: boss.damage, coins: [boss.coins, boss.coins], score: boss.score, colors: boss.colors };
@@ -2018,19 +2125,19 @@ export class Game {
       const decay = Math.pow(0.001, dt);
       z.kbx *= decay; z.kby *= decay;
 
-      if (z.kind === "shielder") {
+      if (campaignRole(z.kind) === "shielder") {
         const diff = angDiff(Math.atan2(dy, dx), z.facing);
         const maxTurn = 2.4 * dt;
         z.facing += Math.max(-maxTurn, Math.min(maxTurn, diff));
       }
 
       if (z.boss) this.updateBoss(z, dt, dist, nx, ny);
-      else if (z.kind === "exploder") this.updateExploder(z, dt, dist, nx, ny);
-      else if (z.kind === "summoner") this.updateSummoner(z, dt, dist, nx, ny);
-      else if (z.kind === "spitter" || z.kind === "warden") this.updateSpitter(z, dt, dist, nx, ny);
-      else if (z.kind === "stalker") this.updateStalker(z, dt, dist, nx, ny);
-      else if (z.kind === "lurker") this.updateLurker(z, dt, dist, nx, ny);
-      else if (z.kind === "carrier") this.updateCarrier(z, dt, dist, nx, ny);
+      else if (campaignRole(z.kind) === "exploder") this.updateExploder(z, dt, dist, nx, ny);
+      else if (campaignRole(z.kind) === "summoner") this.updateSummoner(z, dt, dist, nx, ny);
+      else if (campaignRole(z.kind) === "spitter" || campaignRole(z.kind) === "warden") this.updateSpitter(z, dt, dist, nx, ny);
+      else if (campaignRole(z.kind) === "stalker") this.updateStalker(z, dt, dist, nx, ny);
+      else if (campaignRole(z.kind) === "lurker") this.updateLurker(z, dt, dist, nx, ny);
+      else if (campaignRole(z.kind) === "carrier") this.updateCarrier(z, dt, dist, nx, ny);
       else this.steerEnemy(z, dt, dist, nx, ny);
 
       if (z.chillT > 0) {
@@ -2050,10 +2157,10 @@ export class Game {
 
     for (const z of this.zombies) {
       if (this.state !== "playing") break;
-      if (!z.alive || z.spawnT > 0 || z.kind === "exploder") continue;
+      if (!z.alive || z.spawnT > 0 || campaignRole(z.kind) === "exploder") continue;
       if (z.boss && z.bossPose !== "idle" && !(z.bossPose === "strike" && z.boss.attack === "charge")) continue;
-      if (z.kind === "stalker" && (z.mode === 1 || z.mode === 3)) continue;
-      if (z.kind === "lurker" && z.mode < 2) continue; // readable wind-up before lunge
+      if (campaignRole(z.kind) === "stalker" && (z.mode === 1 || z.mode === 3)) continue;
+      if (campaignRole(z.kind) === "lurker" && z.mode < 2) continue; // readable wind-up before lunge
       z.hitCd -= dt;
       const dx = this.px - z.x, dy = this.py - z.y, r = z.def.radius + 16;
       const d2 = dx * dx + dy * dy;
@@ -2068,13 +2175,13 @@ export class Game {
   private finishZombiePosition(z: Zombie): void {
     z.x = Math.max(20, Math.min(ARENA_W - 20, z.x));
     z.y = Math.max(20, Math.min(ARENA_H - 20, z.y));
-    if (z.kind !== "ghost") this.collideObstaclesZombie(z);
+    if (campaignRole(z.kind) !== "ghost") this.collideObstaclesZombie(z);
   }
 
   private steerEnemy(z: Zombie, dt: number, dist: number, nx: number, ny: number): void {
     // Fast interceptors split wide and lead ahead of circular kiting so crowds
     // threaten escape corridors instead of collapsing into one trailing clump.
-    const fast = z.kind === "runner" || z.kind === "crawler" || z.kind === "ghost" || z.kind === "stalker";
+    const fast = campaignRole(z.kind) === "runner" || campaignRole(z.kind) === "crawler" || campaignRole(z.kind) === "ghost" || campaignRole(z.kind) === "stalker";
     const interceptor = fast && z.lane > 60;
     const lead = (interceptor ? 0.62 : fast ? 0.34 : 0.12) * Math.min(1, Math.max(0, (dist - 95) / 135));
     const lateral = z.flank * z.lane * (interceptor ? 1.35 : 1) * Math.min(1, Math.max(0, (dist - 55) / 155));
@@ -2086,7 +2193,7 @@ export class Game {
     const len = Math.hypot(dx, dy) || 1;
     let x = dx / len, y = dy / len;
     const r = z.def.radius * 0.78;
-    if (z.kind !== "ghost" && this.hitObstacle(z.x + x * 44, z.y + y * 44, r)) {
+    if (campaignRole(z.kind) !== "ghost" && this.hitObstacle(z.x + x * 44, z.y + y * 44, r)) {
       // Preserve tangential motion rather than walking into the midpoint of a wall.
       let tx = -y * z.flank, ty = x * z.flank;
       if (this.hitObstacle(z.x + tx * 40, z.y + ty * 40, r)) { tx = -tx; ty = -ty; }
@@ -2129,7 +2236,7 @@ export class Game {
   }
 
   private updateSpitter(z: Zombie, dt: number, dist: number, nx: number, ny: number): void {
-    const warden = z.kind === "warden";
+    const warden = campaignRole(z.kind) === "warden";
     const range = warden ? 465 : 405;
     if (z.mode === 1) {
       z.bs -= dt;
@@ -2254,7 +2361,7 @@ export class Game {
       let protectedCount = 0;
       for (const o of this.zombies) {
         if (protectedCount >= 3) break;
-        if (!o.alive || o.boss || o === z || o.kind === "carrier" || (o.x - z.x) ** 2 + (o.y - z.y) ** 2 > 176 ** 2) continue;
+        if (!o.alive || o.boss || o === z || campaignRole(o.kind) === "carrier" || (o.x - z.x) ** 2 + (o.y - z.y) ** 2 > 176 ** 2) continue;
         o.wardT = Math.max(o.wardT, 1.75);
         protectedCount++;
       }
@@ -2400,6 +2507,30 @@ export class Game {
 
   private updateBoss(z: Zombie, dt: number, dist: number, nx: number, ny: number): void {
     const b = z.boss!;
+    const final = this.wave === CAMPAIGN_WAVES;
+    if (final && z.bossPose === "idle") {
+      const ratio = z.hp / z.maxHp;
+      const phase = ratio <= 0.29 ? 2 : ratio <= 0.68 ? 1 : 0;
+      if (phase > this.finalBossPhase) {
+        this.finalBossPhase++;
+        const lastPhase = this.finalBossPhase === 2;
+        z.bossEnraged = true;
+        this.bossPose(z, "phase", 1.15);
+        this.audio.sfx("boss");
+        this.addText(z.x, z.y - 62, lastPhase ? "فاز ۳: دروازهٔ مرگ" : "فاز ۲: محاصره", b.colors.glow);
+        // Freeze the targets at charge time: rings clearly signal the impact locations.
+        const hx = this.px + this.pvx * 0.36, hy = this.py + this.pvy * 0.36;
+        const axis = Math.atan2(this.py - z.y, this.px - z.x);
+        for (let i = 0; i < (lastPhase ? 5 : 3); i++) {
+          const offset = (i - 1) * (b.attack === "beam" ? 94 : 78);
+          const tangential = b.attack === "necro" ? i % 2 * 64 : 0;
+          const tx = Math.max(50, Math.min(ARENA_W - 50, hx - Math.sin(axis) * offset + Math.cos(axis) * tangential));
+          const ty = Math.max(50, Math.min(ARENA_H - 50, hy + Math.cos(axis) * offset + Math.sin(axis) * tangential));
+          this.fireArcPoison(z, tx, ty, Math.atan2(ty - z.y, tx - z.x), 1.08 + i * 0.12);
+        }
+        return;
+      }
+    }
     z.warningT = 0; z.warningRange = 0; z.warningRadius = 0;
     z.poseT = Math.max(0, z.poseT - dt);
     z.bs = z.poseT;
@@ -2427,6 +2558,7 @@ export class Game {
       z.bossSide = rhythm.side;
       z.nextPattern = rhythm.variant;
       z.bossFollowup = false;
+      this.finalBossChain = 0;
       if (rhythm.feint) {
         z.angle += z.bossSide * 0.48;
         this.bossPose(z, "twitch", rhythm.twitch + 0.12);
@@ -2493,7 +2625,9 @@ export class Game {
           this.hurtPlayer(b.damage + 6, dx, dy, z);
           z.hitCd = 0.72;
         }
-      } else if (!hitWall && z.bossEnraged && z.nextPattern === 1 && !z.bossFollowup && dist > 100) {
+      } else if ((!hitWall && z.bossEnraged && z.nextPattern === 1 && !z.bossFollowup && dist > 100) ||
+        (final && !hitWall && this.finalBossPhase > 0 && this.finalBossChain < this.finalBossPhase && dist > 90)) {
+        this.finalBossChain++;
         // A second lunge is another readable commit, never a surprise immediate hit.
         z.bossFollowup = true;
         this.prepareBossStrike(z, dist, nx, ny);
@@ -2584,12 +2718,12 @@ export class Game {
         break;
       case "necro": {
         if (z.nextPattern === 1 && this.aliveZombieCount() < 94) {
-          const anchor = this.summonMinion(z, "warden");
+          const anchor = this.summonMinion(z, b.id === "lab_final" ? "screecher" : "warden");
           if (anchor) {
             anchor.anchorOwner = z;
             anchor.hp = anchor.maxHp = Math.min(150, anchor.maxHp * 0.65);
             z.bossAnchor = anchor;
-            if (this.wave >= 25 && z.bossEnraged) this.summonMinion(z, "stalker");
+            if (this.wave >= 25 && z.bossEnraged) this.summonMinion(z, b.id === "lab_final" ? "hunter" : "stalker");
             z.shieldUp = true;
             this.bossPose(z, "strike", 3.2);
             this.audio.sfx("wave");
@@ -2663,7 +2797,7 @@ export class Game {
     const s = obtain(this.zombies);
     if (!s) return null;
     const a = Math.random() * Math.PI * 2;
-    const scale = waveScale(this.wave);
+    const scale = waveScale(this.campaignPlan.threatWave);
     this.placeZombie(s, ZOMBIES[kind], kind, z.x + Math.cos(a) * 60, z.y + Math.sin(a) * 60, scale.hpMul * 0.8, scale.speedMul);
     s.spawnT = 0.8;
     return s;
@@ -3014,6 +3148,8 @@ export class Game {
   }
 
   buyWeapon(def: WeaponDef): boolean {
+    if (this.bankedEconomy && !["title", "arsenal", "select"].includes(this.state)) return false;
+    this.restoreBankedEconomy();
     if (this.unlocked.has(def.id)) {
       this.selectedWeapon = def.id;
       this.save();
@@ -3032,7 +3168,7 @@ export class Game {
   shopWeaponOffer(): { def: WeaponDef; cost: number } | null {
     if (this.state !== "shop" || this.shopTradeDone) return null;
     const ids = this.wave <= 2 ? ["shotgun", "crescent"] : this.wave < 6
-      ? ["crescent", "smg", "frost"] : ["frost", "railgun", "crossbow", "flame", "plasma", "tesla"];
+      ? ["crescent", "smg", "frost"] : ["frost", "railgun", "crossbow", "flame", "plasma", "tesla", "pulse_ram"];
     const options = ids.map(id => WEAPONS.find(w => w.id === id)!).filter(w => !!w && w.id !== this.primary?.def.id);
     if (!options.length) return null;
     const def = options[(this.wave - 1) % options.length];
@@ -3233,6 +3369,7 @@ export class Game {
 
   private gameOver(): void {
     this.input.clearPointers?.();
+    this.restoreBankedEconomy();
     this.state = "gameover";
     if (this.score > this.highScore) this.highScore = this.score;
     if (this.wave > this.bestWave) this.bestWave = this.wave;

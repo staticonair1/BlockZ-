@@ -76,7 +76,7 @@ public final class MainActivity extends Activity {
                 "text/html", "UTF-8", START_URL);
         } catch (IOException missingBuild) {
             TextView error = new TextView(this);
-            error.setText("BlockZ Blackout Siege: game files could not be opened.");
+            error.setText("BlockZ Blackout Campaign: game files could not be opened.");
             error.setPadding(24, 24, 24, 24);
             setContentView(error);
         }

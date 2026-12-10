@@ -63,7 +63,7 @@ describe("BlockZ Survival", () => {
     expect(stepFieldObjective(cache, 1, 5, 5, false)).toBeNull();
   });
 
-  it("banks a cache reward once per offer and persists it in the active profile", () => {
+  it("awards a cache once per offer and banks it only after completing its wave", () => {
     const g = scene(2);
     elapse(g, 6.7);
     const field = g.fieldObjective!;
@@ -78,8 +78,12 @@ describe("BlockZ Survival", () => {
     elapse(g, 1.3);
     expect(g.wallet.coins).toBe(before + field.reward);
     const reopened = new Game(inp, audio);
-    expect(reopened.wallet.coins).toBe(g.wallet.coins);
+    expect(reopened.wallet.coins).toBe(before);
     expect(reopened.fieldObjective).toBeNull();
+    g.zombiesLeft = 0;
+    for (const z of g.zombies) z.alive = false;
+    g.update(1 / 60);
+    expect(new Game(inp, audio).wallet.coins).toBeGreaterThanOrEqual(before + field.reward);
   });
 
   it("halts a contested relay but can complete it after enemies leave; failure never gates a wave", () => {

@@ -43,23 +43,25 @@ describe("BlockZ challenge", () => {
     expect(enemies.every(z => Number.isFinite(z.x) && Number.isFinite(z.y))).toBe(true);
   });
 
-  it("keeps every-five-wave bosses, red foundry stage, and a guaranteed early rush", () => {
+  it("keeps every-five-wave bosses, a fixed campaign arena, and a guaranteed early rush", () => {
     const g = newGame();
     expect([1, 4, 5, 6, 10, 15].filter(isBossWave)).toEqual([5, 10, 15]);
     expect(mapForStage(2).id).toBe("foundry");
     expect(mapForStage(4).id).toBe("harbor");
-    g.state = "shop"; g.closeShop(); g.state = "shop"; g.closeShop();
-    expect(g.waveEventLabel).toBe("موج هجوم");
+    g.state = "shop"; g.closeShop();
+    expect(g.waveEventLabel).toBe("ردِ خون");
+    g.state = "shop"; g.closeShop();
+    expect(g.map.id).toBe("city");
   });
 
-  it("stores a per-profile boss checkpoint, then consumes it only once", () => {
+  it("stores a repeatable, isolated checkpoint after entering each wave", () => {
     const g = newGame();
     const id = g.profiles.current!.id;
     g.wave = 5; g.state = "shop"; g.hp = 63; g.score = 724;
     g.upgrades.dmg = 2;
     g.closeShop();
     expect(g.checkpointWave()).toBe(6);
-    expect(g.map.id).toBe("foundry");
+    expect(g.map.id).toBe("city");
     g.newName = "دوم"; g.createProfile();
     expect(g.checkpointWave()).toBe(0);
     g.switchProfile(id);
@@ -70,8 +72,11 @@ describe("BlockZ challenge", () => {
     expect(fresh.hp).toBe(63);
     expect(fresh.score).toBe(724);
     expect(fresh.upgrades.dmg).toBe(2);
-    expect(fresh.checkpointWave()).toBe(0);
+    expect(fresh.checkpointWave()).toBe(6);
     expect(fresh.resumeRun()).toBe(false);
+    fresh.state = "title";
+    expect(fresh.resumeRun()).toBe(true);
+    expect(fresh.wave).toBe(6);
   });
 
   it("a store trade equips the rotating weapon and charges only once", () => {
