@@ -123,7 +123,7 @@ export const CHARACTERS: CharacterDef[] = [
 
 // ---------------------------------------------------------------- weapons
 
-export type WeaponSpecial = "none" | "flame" | "chain" | "lob" | "beam" | "curve" | "frost";
+export type WeaponSpecial = "none" | "flame" | "chain" | "lob" | "beam" | "curve" | "frost" | "shock";
 
 export interface WeaponDef {
   id: string;
@@ -160,14 +160,14 @@ export const WEAPONS: WeaponDef[] = [
     damage: 9, fireRate: 1.5, projectiles: 6, spread: 0.38, magSize: 6, reloadTime: 1.5,
     bulletSpeed: 640, pierce: 0, aoe: 0, knockback: 220, price: 350,
     color: "#c9d4e0", tracer: "#ffd9a0", special: "none",
-    desc: "۶ گلوله در یک شلیک. دشمن نزدیک؟ مشکل حل.",
+    desc: "شش ساچمه با بادبزن منظم و ضربهٔ سنگین؛ برای نبرد نزدیک.",
   },
   {
     id: "smg", name: "CROC SMG", faName: "مسلسل SMG", rarity: "rare",
     damage: 7, fireRate: 10, projectiles: 1, spread: 0.13, magSize: 32, reloadTime: 1.25,
     bulletSpeed: 820, pierce: 0, aoe: 0, knockback: 60, price: 700,
     color: "#3ec6ff", tracer: "#9fe6ff", special: "none",
-    desc: "باران سریع گلوله برای پاک‌سازی جمعیت.",
+    desc: "آتش سریع؛ تیرها حین حرکت کمی بازتر می‌شوند.",
   },
   {
     id: "railgun", name: "RG-7 RAIL", faName: "ریل‌گان RG", rarity: "epic",
@@ -238,6 +238,13 @@ export const WEAPONS: WeaponDef[] = [
     bulletSpeed: 720, pierce: 1, aoe: 0, knockback: 75, price: 880,
     color: "#67efff", tracer: "#b7fbff", special: "frost",
     desc: "هر برخورد حرکت دشمن را موقتاً کند می‌کند؛ برای باز کردن راه فرار.",
+  },
+  {
+    id: "pulse_ram", name: "PULSE RAM", faName: "کوبندهٔ پالس", rarity: "epic",
+    damage: 49, fireRate: 1.65, projectiles: 1, spread: 0, magSize: 5, reloadTime: 1.65,
+    bulletSpeed: 0, pierce: 0, aoe: 0, knockback: 365, price: 1800,
+    color: "#d788ff", tracer: "#ffc4fe", special: "shock",
+    desc: "موج ضربهٔ مخروطی، برای باز کردن راه در فاصلهٔ نزدیک؛ از دیوار رد نمی‌شود.",
   },
 
 ];
@@ -632,7 +639,7 @@ export function xpNeed(level: number): number {
 /** HP/speed scaling per wave for zombies. */
 export function waveScale(wave: number): { hpMul: number; speedMul: number } {
   return {
-    hpMul: 1 + (wave - 1) * 0.15 + Math.pow(Math.max(0, wave - 6), 1.35) * 0.05,
+    hpMul: 1 + (Math.min(wave, 20) - 1) * 0.15 + Math.pow(Math.max(0, Math.min(wave, 20) - 6), 1.35) * 0.05 + 3.9 * (1 - Math.exp(-Math.max(0, wave - 20) / 26)),
     speedMul: Math.min(1.54, 1 + (wave - 1) * 0.027),
   };
 }

@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.blockz.arena.blackout"
+    package="com.blockz.arena.blackout.siege"
     android:versionCode="1"
-    android:versionName="1.4.0-neon-test">
+    android:versionName="1.5.0-siege-test">
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
     <application
         android:allowBackup="false"
-        android:label="BlockZ Blackout"
+        android:label="BlockZ Blackout Siege"
         android:icon="@drawable/blockz_icon"
         android:theme="@style/BlockZTheme"
         android:usesCleartextTraffic="false"

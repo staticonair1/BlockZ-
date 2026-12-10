@@ -169,6 +169,8 @@ export function drawHumanoid(ctx: CanvasRenderingContext2D, o: HumanoidOpts): vo
   const reloadFrac = o.reloadFrac ?? 0;
   const wid = o.weaponId ?? "pistol";
   const isShotgun = wid === "shotgun";
+  const isPulse = wid === "pulse_ram";
+  const isRapid = wid === "smg" || wid === "minigun";
   const isHeavy = wid === "minigun" || wid === "railgun" || wid === "laser" || wid === "plasma" || wid === "flame" || wid === "grenade";
   const wColor = o.weaponColor ?? c.accent;
   ctx.save();
@@ -185,8 +187,8 @@ export function drawHumanoid(ctx: CanvasRenderingContext2D, o: HumanoidOpts): vo
       block(ctx, 1, armL - 5, armW, 6, c.skin);
     }
   } else {
-    let kickX = -recoil * (isShotgun ? 5.2 : isHeavy ? 4 : 2.6);
-    let pitch = -recoil * (isShotgun ? 0.24 : 0.12);
+    let kickX = -recoil * (isShotgun ? 5.2 : isPulse ? 6.4 : isRapid ? 1.65 : isHeavy ? 4 : 2.6);
+    let pitch = -recoil * (isShotgun ? 0.24 : isPulse ? 0.16 : isRapid ? 0.06 : 0.12);
     if (o.reloading) {
       if (isShotgun) {
         pitch = -0.36;
@@ -201,7 +203,7 @@ export function drawHumanoid(ctx: CanvasRenderingContext2D, o: HumanoidOpts): vo
     // back support arm
     block(ctx, -8, -2, 7, 4.2, c.skinDark);
     // weapon arm
-    const armLen = isShotgun ? 13 : isHeavy ? 14 : 12;
+    const armLen = isShotgun ? 13 : isHeavy || isPulse ? 14 : 12;
     block(ctx, 0, -2.5, armLen, 4.8, c.skin);
     const gx = armLen - 3;
     if (isShotgun) {
@@ -219,6 +221,22 @@ export function drawHumanoid(ctx: CanvasRenderingContext2D, o: HumanoidOpts): vo
         ctx.fillStyle = "#ff4d5a";
         ctx.fillRect(gx + 1, -8 - Math.sin(reloadFrac * Math.PI * 3) * 4, 3.5, 2);
       }
+    } else if (isPulse) {
+      // Split emitter compresses inward on firing; load a distinct energy cell.
+      const fork = 4.1 + recoil * 1.9;
+      block(ctx, gx - 5, -5, 16, 8.5, "#30324a");
+      block(ctx, gx + 7, -fork - 3, 10, 4, "#59516e");
+      block(ctx, gx + 7, fork - 1, 10, 4, "#59516e");
+      block(ctx, gx + 13, -fork - 3, 4, 4, wColor);
+      block(ctx, gx + 13, fork - 1, 4, 4, wColor);
+      const cellOffset = o.reloading ? Math.sin(reloadFrac * Math.PI) * 9 : 0;
+      block(ctx, gx + 1, -3 + cellOffset, 6, 4, "#d788ff");
+    } else if (wid === "smg") {
+      block(ctx, gx - 6, -4.8, 14, 6, "#253546");
+      block(ctx, gx - 1, 0.3 + (o.reloading ? Math.sin(reloadFrac * Math.PI) * 8 : 0), 4, 6, "#46647a");
+      block(ctx, gx + 6, -3.4, 8, 3.2, "#162632");
+      ctx.fillStyle = wColor;
+      ctx.fillRect(gx - 3, -3.8, 7, 1.8);
     } else if (isHeavy) {
       block(ctx, gx - 6, -5, 16, 7.2, "#232c38");
       ctx.fillStyle = wColor;
@@ -502,6 +520,57 @@ export function drawEclipseBoss(ctx: CanvasRenderingContext2D, o: EclipseBossOpt
   ctx.rotate(strike ? side * 0.18 : cue ? -side * 0.095 : 0);
   ctx.scale(o.scale, o.scale * (1 - 0.14 * coil - (rest ? 0.06 : 0)));
   ctx.translate(strike ? side * 8 : cue ? -side * 3 : 0, rest ? 2 : sine * 1.1 + (strike ? -1 : 0));
+  // Silhouettes communicate behavior independently of palette: a wide ram,
+  // crawling venom queen, walking cannon, transforming reactor, floating warden.
+  const rage = o.enraged ? 1 : 0;
+  if (o.kind === "charge") {
+    const ram = strike ? 7 : cue ? -3 : 0;
+    for (const dir of [-1, 1]) {
+      poly(ctx, dark, dir * 16, -43, dir * (36 + ram), -39, dir * (41 + ram), -24,
+        dir * (37 + ram), -10, dir * 21, -12);
+      poly(ctx, shell, dir * 20, -40, dir * (35 + ram), -37, dir * (38 + ram), -26, dir * 23, -29);
+      poly(ctx, "#d4a36f", dir * 29, -26, dir * (36 + ram), -24, dir * (42 + ram), -18, dir * 31, -19);
+    }
+  } else if (o.kind === "venom") {
+    const gait = strike || cue ? 3 : sine * 2.7;
+    for (const dir of [-1, 1]) {
+      for (let i = 0; i < 3; i++) {
+        const ext = (i === 1 ? 36 : 30) + (strike ? 5 : 0);
+        const footY = (-4 + i * 7) + gait * (i % 2 ? -1 : 1);
+        poly(ctx, dark, dir * 11, -32 + i * 7, dir * ext, -25 + i * 9,
+          dir * (ext + 5), footY, dir * (ext - 1), footY - 5, dir * 19, -19 + i * 3);
+        poly(ctx, shadowTone, dir * 13, -30 + i * 7, dir * (ext - 2), -24 + i * 9,
+          dir * ext, -20 + i * 9, dir * 15, -25 + i * 7);
+      }
+    }
+  } else if (o.kind === "beam") {
+    const lift = cue ? 7 : strike ? 9 : 0;
+    for (const dir of [-1, 1]) {
+      poly(ctx, dark, dir * 15, -49, dir * 19, -52 - lift, dir * 21, -72 - lift,
+        dir * 30, -72 - lift, dir * 29, -37, dir * 16, -37);
+      poly(ctx, shell, dir * 22, -69 - lift, dir * 28, -69 - lift, dir * 26, -48, dir * 22, -48);
+      block(ctx, dir * 25 - 1, -70 - lift, 2, 13 + lift * 0.6, accent);
+    }
+  } else if (o.kind === "necro") {
+    const float = Math.sin(o.phase * 3.6) * 2;
+    ctx.translate(0, -6 + float);
+    ctx.strokeStyle = rest ? "#bfdbf6" : accent;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.ellipse(0, -67, 16 + rage * 4, 5, 0, Math.PI * 0.12, Math.PI * 1.88); ctx.stroke();
+    for (const dir of [-1, 1]) {
+      const sway = Math.sin(o.phase * 2.8 + dir) * 4;
+      poly(ctx, dark, dir * 8, -23, dir * 19, -20, dir * (27 + sway), -8,
+        dir * (20 + sway), 8, dir * 17, -4, dir * 11, -9);
+    }
+  } else {
+    for (const dir of [-1, 1]) {
+      const flare = strike ? 9 : rage * 5;
+      poly(ctx, dark, dir * 16, -41, dir * (37 + flare), -47,
+        dir * (33 + flare), -34, dir * 24, -23, dir * 19, -31);
+      poly(ctx, shadowTone, dir * 22, -42, dir * (34 + flare), -44, dir * (30 + flare), -36, dir * 20, -32);
+      if (cue || rage) poly(ctx, edge, dir * (30 + flare), -43, dir * (37 + flare), -47, dir * (33 + flare), -39);
+    }
+  }
   switch (o.kind) {
     case "burst": { // شبح شبکه (Grid Specter): transformer pylons, severed cables, feint vs locked core states
       const feintJitter = o.pose === "twitch" ? Math.sin(o.poseTime * 48) * 3.5 : 0;

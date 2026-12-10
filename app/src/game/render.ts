@@ -1,3 +1,4 @@
+import { ORBITAL_KILLS, ORBITAL_MIN_WAVE } from "./escalation";
 /**
  * render.ts — all canvas drawing for BlockZ II: world, entities, HUD and every screen.
  * Industrial Eclipse: warm emergency signal, rough violet steel, local combat tells.
@@ -820,6 +821,21 @@ function renderEntities(ctx: CanvasRenderingContext2D, g: Game): void {
     }
   }
 
+  if (g.orbitalRing > 0) {
+    ctx.save();
+    const progress = 1 - g.orbitalRing;
+    const reach = 20 + progress * (g.reduceMotion ? 240 : 1120);
+    ctx.strokeStyle = "#ffce81";
+    ctx.globalAlpha = g.orbitalRing * (g.reduceMotion ? 0.23 : 0.64);
+    ctx.lineWidth = 3 + g.orbitalRing * 10;
+    ctx.beginPath(); ctx.arc(g.px, g.py, reach, 0, Math.PI * 2); ctx.stroke();
+    if (!g.reduceMotion) {
+      ctx.strokeStyle = "#e9c0ff"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(g.px, g.py, reach * 0.86, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   // player
   if (g.state !== "gameover") {
     const lg = ctx.createRadialGradient(g.px, g.py, 10, g.px, g.py, 190);
@@ -1048,6 +1064,13 @@ function renderHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: numbe
     if (g.secondary) {
       txt(ctx, g.usingSecondary ? "[Q] سلاح اصلی" : `[Q] ${g.secondary.def.faName} (موقت)`, 244, H - 30, 11, INK_DIM, "left", 600);
     }
+  }
+
+  if (g.wave >= ORBITAL_MIN_WAVE) {
+    const ready = g.canActivateOrbital();
+    const label = g.orbitalUsed ? "مداری: مصرف شد" : ready ? "ضربهٔ مداری [E]" : "مداری " + g.orbitalCharge + "/" + ORBITAL_KILLS;
+    if (ready) button(ctx, btns, g, W - 170, H - 71, 154, 48, label, () => { g.activateOrbital(); }, { primary: true, accent: AMBER, small: true });
+    else txt(ctx, label, W - 20, H - 38, 12, INK_DIM, "right", 700);
   }
 
   // dash cooldown
@@ -1845,6 +1868,12 @@ function renderCompactHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], r
     false, undefined, undefined, opacity);
   if (g.secondary) compactHudHitButton(ctx, g, btns, { x: ax - 2 * (aw + 6), y: by, w: aw, h: ah }, padX, 4, "تعویض", () => g.input.actions.add("KeyQ"),
     false, undefined, undefined, opacity);
+
+  if (g.wave >= ORBITAL_MIN_WAVE) {
+    const ready = g.canActivateOrbital();
+    if (ready) compactHudHitButton(ctx, g, btns, { x: right - 76, y: by - 58, w: 76, h: 48 }, 4, 3, "مداری", () => { g.activateOrbital(); }, true, AMBER, undefined, opacity);
+    else txt(ctx, g.orbitalUsed ? "مداری: مصرف شد" : `مداری ${g.orbitalCharge}/${ORBITAL_KILLS}`, r.x + 5, lower - 52, 10, AMBER, "left", 700);
+  }
 
   // Subtle first-run touch onboarding hints (disappear forever once Aim & Dash are used)
   if (!g.tutorialSeen && g.wave === 1 && g.introT <= 0) {

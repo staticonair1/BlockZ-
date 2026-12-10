@@ -10,7 +10,7 @@ PLATFORM="${BLOCKZ_ANDROID_PLATFORM:-36}"
 BUILD_TOOLS="${BLOCKZ_ANDROID_BUILD_TOOLS:-36.0.0}"
 SDK_TOOLS="$SDK/build-tools/$BUILD_TOOLS"
 ANDROID_JAR="$SDK/platforms/android-$PLATFORM/android.jar"
-OUT="${1:-$HERE/.build/BlockZ-Blackout-Neon-Android-test.apk}"
+OUT="${1:-$HERE/.build/BlockZ-Blackout-Siege-Android-test.apk}"
 WEB_ROOT="${BLOCKZ_WEB_DIST:-$WEB/dist}"
 BUILD_WEB="${BLOCKZ_BUILD_WEB:-1}"
 CACHE="$HERE/.build"
@@ -74,13 +74,13 @@ fi
 "$SDK_TOOLS/zipalign" -c -P 16 4 "$WORK/signed.apk"
 "$SDK_TOOLS/apksigner" verify --verbose --print-certs "$WORK/signed.apk"
 "$SDK_TOOLS/aapt2" dump badging "$WORK/signed.apk" > "$WORK/badging.txt"
-grep -q "^package: name='com.blockz.arena.blackout' versionCode='1' versionName='1.4.0-neon-test'" "$WORK/badging.txt" \
+grep -q "^package: name='com.blockz.arena.blackout.siege' versionCode='1' versionName='1.5.0-siege-test'" "$WORK/badging.txt" \
   || fail "APK is not the expected side-by-side Blackout package/version."
 grep -q "^launchable-activity: name='com.blockz.arena.survival.MainActivity'" "$WORK/badging.txt" \
   || fail "Blackout launch activity missing."
 "$SDK_TOOLS/aapt2" dump permissions "$WORK/signed.apk" > "$WORK/permissions.txt"
 if grep -q '^uses-permission' "$WORK/permissions.txt"; then
-  fail "Offline Survival APK declares an unexpected Android permission."
+  fail "Offline Blackout APK declares an unexpected Android permission."
 fi
 "$SDK_TOOLS/aapt2" dump xmltree --file AndroidManifest.xml "$WORK/signed.apk" > "$WORK/manifest.txt"
 grep -Eq 'android:screenOrientation[^=]*=(6|(\(type 0x10\))?0x0*6)[[:space:]]*$' "$WORK/manifest.txt" \

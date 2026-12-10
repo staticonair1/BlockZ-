@@ -77,6 +77,8 @@ export interface RunCheckpoint {
   upgrades: Record<string, number>;
   perks: string[];
   powerRoute?: "none" | "safe" | "risky";
+  mastery?: number;
+  orbitalCharge?: number;
 }
 
 const CHECKPOINT_PREFIX = "blockz2.checkpoint.";

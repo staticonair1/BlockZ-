@@ -25,6 +25,7 @@ import {
 import { AIM_DRAG_THRESHOLD, type Input2D } from "./input2d";
 import type { AudioSystem } from "./audio";
 import { storage } from "./storage";
+import { bossPath, circleEntry, rectEntry, wavePressure, updateMastery, ORBITAL_KILLS, ORBITAL_MIN_WAVE } from "./escalation";
 
 export type UiState =
   | "profile" | "profileNew" | "title" | "select" | "arsenal" | "talents" | "settings"
@@ -245,6 +246,15 @@ export class Game {
   surgeRemaining = 0;
   private fieldPlan: FieldKind | null = null;
   private waveElapsed = 0;
+  private mastery = 0;
+  private killsAtWaveStart = 0;
+  private pressure = wavePressure(1, 0, 0);
+  private bossRoute: { x: number; y: number }[] = [];
+  private routeClock = 0;
+  private routeGoal = { x: 0, y: 0 };
+  orbitalCharge = 0;
+  orbitalUsed = false;
+  orbitalRing = 0;
   private surgeDone = false;
   private spawnedThisWave = 0;
   private carrierReinforcements = 0;
@@ -625,6 +635,9 @@ export class Game {
       this.usingSecondary = !!c.secondarySelected;
     }
     this.powerRoute = c.powerRoute === "safe" || c.powerRoute === "risky" ? c.powerRoute : "none";
+    this.mastery = typeof c.mastery === "number" && Number.isFinite(c.mastery) ? Math.min(1, Math.max(0, c.mastery)) : 0;
+    this.orbitalCharge = typeof c.orbitalCharge === "number" && Number.isFinite(c.orbitalCharge) ?
+      Math.min(ORBITAL_KILLS, Math.max(0, Math.floor(c.orbitalCharge))) : 0;
     this.nextWave();
     return true;
   }
@@ -643,7 +656,7 @@ export class Game {
       secondaryAmmo: this.secondary?.ammo ?? 0, secondarySelected: this.usingSecondary,
       hp: this.hp, maxHp: this.maxHp, score: this.score, kills: this.kills,
       upgrades: { ...this.upgrades }, perks: [...this.perks],
-      powerRoute: this.powerRoute,
+      powerRoute: this.powerRoute, mastery: this.mastery, orbitalCharge: this.orbitalCharge,
     });
   }
 
@@ -675,6 +688,10 @@ export class Game {
     this.comboCount = 0;
     this.comboTimer = 0;
     this.bestCombo = 0;
+    this.mastery = 0;
+    this.orbitalCharge = 0;
+    this.orbitalUsed = false;
+    this.orbitalRing = 0;
     this.bossDefeated = false;
     this.rushOffer = null;
     this.rushPlanned = false;
@@ -736,6 +753,11 @@ export class Game {
 
   private nextWave(): void {
     this.wave++;
+    this.killsAtWaveStart = this.kills;
+    this.orbitalUsed = false;
+    const build = Math.min(1, (this.dmgMul() - 1) * 0.32 + (this.rateMul() - 1) * 0.38 +
+      this.extraPierce() * 0.07 + this.extraProjectiles() * 0.12 + ((this.upgrades.shrapnel ?? 0) + (this.upgrades.chain_arc ?? 0)) * 0.065);
+    this.pressure = wavePressure(this.wave, this.mastery, build);
     this.waveEvent = this.eventForWave(this.wave);
     this.waveEventLabel = EVENT_LABEL[this.waveEvent];
     this.fieldObjective = null;
@@ -760,8 +782,8 @@ export class Game {
       this.collideObstaclesPlayer();
       this.audio.sfx("wave");
     }
-    this.zombiesLeft = isBossWave(this.wave) ? Math.round(waveSize(this.wave) * 0.46) :
-      Math.round(waveSize(this.wave) * (this.waveEvent === "rush" ? 1.10 : 1));
+    this.zombiesLeft = isBossWave(this.wave) ? Math.round((waveSize(this.wave) + this.pressure.reserves * 0.48) * 0.46) :
+      Math.round((waveSize(this.wave) + this.pressure.reserves) * (this.waveEvent === "rush" ? 1.10 : 1));
     this.spawnT = 0.76;
     this.resetCrateCost();
     this.waveBannerT = 2.4;
@@ -773,7 +795,8 @@ export class Game {
     if (isBossWave(this.wave)) {
       this.spawnBoss();
       this.bossIntroT = 2.5;
-      this.setStoryBanner("هشدار: شبح شبکه وارد شد!", "شبح از خطوط برق به این بخش رسید — قبل از حملهٔ قرمز جاخالی بده.", "#ff3b4e", 4.4);
+      const boss = this.bossRef?.boss;
+      if (boss) this.setStoryBanner("هشدار: " + boss.faName, boss.desc, boss.colors.glow, 4.4);
       this.audio.sfx("boss");
       this.audio.sfx("alert");
       this.audio.startMusic(2);
@@ -1007,6 +1030,8 @@ export class Game {
       this.aim = Math.atan2(wy - this.py, wx - this.px);
     }
 
+    if (inp.consume("KeyE")) this.activateOrbital();
+
     // --- firing
     const wantFire = inp.mouseDown || inp.aim.active;
     const slot = this.activeSlot();
@@ -1047,7 +1072,8 @@ export class Game {
     this.powerSpeedT -= dt;
     this.vacuumT -= dt;
     this.doublerT -= dt;
-    this.nukeFlash = Math.max(0, this.nukeFlash - dt * 1.4);
+    this.nukeFlash = Math.max(0, this.nukeFlash - dt * 1.8);
+    this.orbitalRing = Math.max(0, this.orbitalRing - dt * 1.35);
     this.shakeT = Math.max(0, this.shakeT - dt);
     if (this.waveBannerT > 0) this.waveBannerT -= dt;
     if (this.stageBannerT > 0) this.stageBannerT -= dt;
@@ -1094,7 +1120,7 @@ export class Game {
     }
 
     // --- regen
-    const regen = this.sinceHurt >= 6 ? this.regenRate() : 0;
+    const regen = this.sinceHurt >= 6 ? this.regenRate() * (1 - 0.42 * this.pressure.intensity) : 0;
     if (regen > 0 && this.hp < this.maxHp) {
       this.regenAcc += regen * dt;
       if (this.regenAcc >= 1) {
@@ -1122,13 +1148,14 @@ export class Game {
           this.audio.sfx("wave");
           this.addText(this.px, this.py - 52, "فشار نهایی!", "#ffa483");
         }
-        const surge = this.waveEvent === "rush" || this.surgeRemaining > 0;
+        const surge = this.waveEvent === "rush" || this.surgeRemaining > 0 ||
+          (this.wave >= 18 && this.pressure.intensity > 0.18 && this.spawnedThisWave % 12 < 5);
         const pack = reservePerPack(this.zombiesLeft, live, Math.random(), surge);
         let spawned = 0;
         for (let i = 0; i < pack; i++) if (this.spawnZombie()) spawned++;
         this.zombiesLeft -= spawned;
         const factor = this.surgeRemaining > 0 ? 0.73 : 1;
-        this.spawnT = pack > 0 ? Math.max(0.39, 1.05 - this.wave * 0.041) * (0.82 + Math.random() * 0.35) * factor : 0.26;
+        this.spawnT = pack > 0 ? Math.max(0.39, 1.05 - this.wave * 0.041) * (0.82 + Math.random() * 0.35) * factor * this.pressure.interval : 0.26;
       }
     }
 
@@ -1310,6 +1337,7 @@ export class Game {
     this.rushPlanned = false;
     this.fieldPlan = null;
     this.surgeRemaining = 0;
+    this.mastery = updateMastery(this.mastery, this.kills - this.killsAtWaveStart, this.waveElapsed, this.hp / this.maxHp);
     const bonus = Math.round((32 + this.wave * 15) * this.coinMul() * (this.waveEvent === "bounty" ? 2 : 1));
     this.wallet.coins += bonus;
     // A shop transition is the last safe moment to bank coins and gems.
@@ -1382,6 +1410,7 @@ export class Game {
       this.addText(this.px, this.py - 36, "شلیکِ دش", "#bfe5ff");
     }
 
+    if (d.special === "shock") { this.firePulseRam(baseDmg); this.afterShot(slot, d); return; }
     if (d.special === "chain") { this.fireTesla(baseDmg); this.afterShot(slot, d); return; }
     if (d.special === "beam") { this.fireLaser(baseDmg); this.afterShot(slot, d); return; }
 
@@ -1393,11 +1422,12 @@ export class Game {
       for (let i = 0; i < n; i++) {
         const b = obtain(this.bullets);
         if (!b) break;
-        const spreadOffset = n > 1 ? (i - (n - 1) / 2) * 0.09 : 0;
-        const a = this.aim + spreadOffset + (Math.random() - 0.5) * d.spread * 2;
-        const mx = this.px + Math.cos(this.aim) * 30;
-        const my = this.py - 14 + Math.sin(this.aim) * 30;
-        b.x = mx; b.y = my;
+        const fan = n > 1 ? ((i / (n - 1)) * 2 - 1) * (d.id === "shotgun" ? 0.38 : 0.14) : 0;
+        const movingSpread = this.moving && ["smg", "minigun"].includes(d.id) ? 1.35 : 0.82;
+        const spread = d.id === "shotgun" ? 0.044 : d.spread * movingSpread;
+        const a = this.aim + fan + (Math.random() - 0.5) * spread * 2;
+        // Collision starts at the player, while muzzle visuals stay at the gun tip.
+        b.x = this.px; b.y = this.py - 14;
         b.originX = this.px; b.originY = this.py;
         b.vx = Math.cos(a) * d.bulletSpeed;
         b.vy = Math.sin(a) * d.bulletSpeed;
@@ -1411,7 +1441,8 @@ export class Game {
         b.curve = d.special === "curve" ? (i % 2 === 0 ? -1.08 : 1.08) : 0;
         b.chill = d.special === "frost";
         b.hit.clear();
-        b.life = (d.special === "flame" ? 0.3 : b.lob ? 1.15 : 1.6) * rangeMul;
+        b.life = (d.special === "flame" ? 0.32 : b.lob ? 0.82 :
+          d.id === "shotgun" ? 0.45 : d.id === "smg" ? 0.75 : 1.6) * rangeMul;
       }
     }
     if (d.special === "flame") {
@@ -1425,24 +1456,57 @@ export class Game {
   }
 
   private afterShot(slot: WeaponSlot, d: WeaponDef): void {
-    this.shotRecoilT = 1;
+    this.shotRecoilT = (d.id === "shotgun" || d.special === "shock") ? 1.28 : d.id === "railgun" || d.special === "beam" ? 1.12 :
+      d.fireRate > 8 ? 0.45 : 0.70;
     const mx = this.px + Math.cos(this.aim) * 34;
     const my = this.py - 14 + Math.sin(this.aim) * 34;
     const particles = d.special === "frost" ? 8 : d.special === "curve" ? 6 : d.projectiles > 3 ? 9 : 3;
     const radius = d.special === "frost" ? 4 : d.special === "curve" ? 3 : 2;
     for (let i = 0; i < particles; i++) this.spawnParticle(mx, my, d.tracer, radius, 85 + d.projectiles * 6, 0.15 + radius * 0.03);
-    this.shake(Math.min(6, 1.5 + d.damage * 0.05));
+    this.shake((d.id === "shotgun" || d.special === "shock") ? 5.3 : d.id === "railgun" || d.special === "beam" ? 4.7 :
+      d.fireRate > 8 ? 0.85 : Math.min(4, 1.2 + d.damage * 0.035));
     this.audio.sfx(
       d.id === "pistol" ? "shoot_pistol" :
       d.id === "shotgun" ? "shoot_shotgun" :
       d.id === "smg" || d.id === "minigun" ? "shoot_smg" :
       d.id === "railgun" || d.special === "frost" ? "shoot_railgun" :
-      d.id === "plasma" ? "shoot_plasma" :
+      d.id === "plasma" || d.special === "shock" ? "shoot_plasma" :
       d.id === "flame" ? "shoot_flame" :
       d.id === "crossbow" || d.special === "curve" ? "shoot_crossbow" :
       d.id === "grenade" ? "shoot_grenade" :
       d.id === "tesla" ? "shoot_tesla" : "shoot_laser",
     );
+  }
+
+  private firePulseRam(dmg: number): void {
+    const radius = 175, opening = 0.63;
+    const origin = { x: this.px, y: this.py - 13 };
+    for (const z of this.zombies) {
+      if (!z.alive || z.spawnT > 0) continue;
+      const dx = z.x - origin.x, dy = z.y - 12 - origin.y, d = Math.hypot(dx, dy);
+      if (d > radius || Math.abs(angDiff(Math.atan2(dy, dx), this.aim)) > opening ||
+          this.obstacles.some(o => rectEntry(origin, { x: z.x, y: z.y - 12 }, o) !== undefined)) continue;
+      const falloff = 1 - 0.42 * (d / radius) ** 2;
+      this.damageZombie(z, dmg * falloff, Math.cos(this.aim) * 365 * falloff, Math.sin(this.aim) * 365 * falloff, this.aim);
+      this.spawnParticle(z.x, z.y - 12, "#ffc4fe", 3, 135, 0.26);
+    }
+    const slices = 8;
+    let prev: { x: number; y: number } | null = null;
+    for (let i = 0; i <= slices; i++) {
+      const a = this.aim + opening * (2 * i / slices - 1);
+      const far = { x: origin.x + Math.cos(a) * radius, y: origin.y + Math.sin(a) * radius };
+      let t = 1;
+      for (const o of this.obstacles) t = Math.min(t, rectEntry(origin, far, o) ?? 1);
+      const end = { x: origin.x + (far.x - origin.x) * t, y: origin.y + (far.y - origin.y) * t };
+      if (prev) {
+        const b = obtain(this.beams);
+        if (b) {
+          b.x1 = prev.x; b.y1 = prev.y; b.x2 = end.x; b.y2 = end.y;
+          b.color = "#ffc4fe"; b.life = b.maxLife = 0.16; b.width = 5;
+        }
+      }
+      prev = end;
+    }
   }
 
   /** Tesla: instant chain lightning to nearest zombie in aim cone, chaining to 4 more. */
@@ -1454,7 +1518,8 @@ export class Game {
       if (!z.alive || z.spawnT > 0) continue;
       const dx = z.x - this.px, dy = z.y - this.py;
       const dist = Math.hypot(dx, dy);
-      if (dist > range || dist < 1) continue;
+      if (dist > range || dist < 1 || this.obstacles.some(o =>
+        rectEntry({ x: this.px, y: this.py - 14 }, { x: z.x, y: z.y - 12 }, o) !== undefined)) continue;
       const diff = Math.abs(angDiff(Math.atan2(dy, dx), this.aim));
       if (diff < 0.75 && dist < bestD) { bestD = dist; first = z; }
     }
@@ -1594,6 +1659,7 @@ export class Game {
       crit = true;
     }
     if (z.boss && this.perks.has("hunter")) final *= 1.15;
+    if (z.boss && this.wave >= 20 && z.bossPose !== "recovery") final *= 1 - this.pressure.intensity * 0.30;
     if (z.boss && z.bossPose === "recovery") {
       const riskyOverload = z.boss.id === "gravos" && this.powerRoute === "risky";
       final *= riskyOverload ? 1.45 : z.boss.attack === "charge" ? 1.45 : z.boss.attack === "burst" && z.bossEnraged ? 1.35 : 1.17;
@@ -1618,8 +1684,14 @@ export class Game {
     if (z.hp <= 0) this.killZombie(z, chainDepth);
   }
 
-  private killZombie(z: Zombie, chainDepth = 0): void {
+  private killZombie(z: Zombie, chainDepth = 0, orbital = false): void {
+    if (!z.alive) return;
     z.alive = false;
+    if (!orbital && !z.boss && this.wave >= ORBITAL_MIN_WAVE && !this.orbitalUsed &&
+        this.orbitalCharge < ORBITAL_KILLS && ++this.orbitalCharge === ORBITAL_KILLS) {
+      this.addText(this.px, this.py - 48, "ضربهٔ مداری آماده!", "#ffd69a");
+      this.audio.sfx("powerup");
+    }
     if (z === this.bossRef) {
       this.bossAlive = false;
       this.bossRef = null;
@@ -1631,10 +1703,10 @@ export class Game {
     this.bumpCombo(1);
     this.score += z.def.score * (z.elite ? 3 : 1);
     this.grantXp(Math.round((z.def.score / 8 + 1) * (z.elite ? 3 : 1) * this.xpMul()));
-    if (this.perks.has("vampire")) this.hp = Math.min(this.maxHp, this.hp + 0.3);
+    if (!orbital && this.perks.has("vampire")) this.hp = Math.min(this.maxHp, this.hp + 0.3 * (1 - this.pressure.intensity * 0.62));
 
     // Crowd synergy: shatter chilled deaths to knock back & chill nearby crowd
-    const shatterLvl = !z.boss ? (this.upgrades["shatter_crowd"] ?? 0) : 0;
+    const shatterLvl = !orbital && !z.boss ? (this.upgrades["shatter_crowd"] ?? 0) : 0;
     if (shatterLvl > 0 && z.chillT > 0) {
       const shR = 125;
       for (const o of this.zombies) {
@@ -1651,7 +1723,7 @@ export class Game {
     }
 
     // Chain synergy: strictly bounded mark burst + chain arc (chainDepth === 0 prevents cascade recursion)
-    if (!z.boss && chainDepth === 0) {
+    if (!orbital && !z.boss && chainDepth === 0) {
       const markLvl = this.upgrades["chain_mark"] ?? 0;
       if (markLvl > 0 && z.markT > 0) {
         const nearby = this.zombies
@@ -1703,7 +1775,7 @@ export class Game {
     }
 
     // shrapnel upgrade: burst cutting shards outward on non-boss kills
-    const shrapLvl = !z.boss ? (this.upgrades["shrapnel"] ?? 0) : 0;
+    const shrapLvl = !orbital && !z.boss ? (this.upgrades["shrapnel"] ?? 0) : 0;
     if (shrapLvl > 0) {
       const count = 3 + (shrapLvl - 1);
       const baseA = Math.random() * Math.PI * 2;
@@ -1726,7 +1798,7 @@ export class Game {
     }
     // voxel gibs
     const c = z.def.colors;
-    const gibN = z.boss ? 46 : z.elite ? 22 : 12;
+    const gibN = orbital ? 2 : z.boss ? 46 : z.elite ? 22 : 12;
     for (let i = 0; i < gibN; i++) {
       this.spawnParticle(z.x, z.y, i % 3 === 0 ? c.cloth : i % 2 === 0 ? c.skin : c.skinDark,
         3 + Math.random() * 4, 160 + Math.random() * 160, 0.6 + Math.random() * 0.4, 320);
@@ -1738,7 +1810,7 @@ export class Game {
     } else {
       this.dropLoot(z);
     }
-    this.audio.sfx("zombie_die");
+    if (!orbital) this.audio.sfx("zombie_die");
   }
 
   private dropLoot(z: Zombie): void {
@@ -1747,11 +1819,11 @@ export class Game {
     const coins = Math.round((cmin + ((Math.random() * (cmax - cmin + 1)) | 0)) * this.coinMul()) * (z.elite ? 3 : 1);
     this.dropPickup(z.x, z.y, "coin", Math.max(1, Math.round(coins * 1.35)));
     if (Math.random() < Math.min(0.9, z.def.gemChance * lucky)) this.dropPickup(z.x, z.y, "gem", z.elite ? 2 : 1);
-    if (Math.random() < 0.025 * lucky) this.dropPickup(z.x, z.y, "medkit", 12);
+    if (Math.random() < 0.025 * lucky * (1 - 0.58 * this.pressure.intensity)) this.dropPickup(z.x, z.y, "medkit", 12);
     if (Math.random() < 0.13) this.dropPickup(z.x, z.y, "xp", z.elite ? 3 : 1 + ((Math.random() * 2) | 0));
     if (z.elite) {
       if (Math.random() < 0.6) this.dropPickup(z.x, z.y, "gem", 1);
-      if (Math.random() < 0.15) this.dropPickup(z.x, z.y, "nuke", 0);
+      if (this.wave < ORBITAL_MIN_WAVE && Math.random() < 0.10) this.dropPickup(z.x, z.y, "nuke", 0);
       if (Math.random() < 0.1) this.dropPickup(z.x, z.y, "doubler", 0);
     }
     if (z.kind === "tank" && Math.random() < 0.25) this.dropPickup(z.x, z.y, "vacuum", 0);
@@ -1760,7 +1832,7 @@ export class Game {
   private dropBossLoot(z: Zombie): void {
     const b = z.boss!;
     this.dropPickup(z.x, z.y, "crate", 0);
-    this.dropPickup(z.x + 24, z.y, "nuke", 0);
+    if (this.wave < ORBITAL_MIN_WAVE) this.dropPickup(z.x + 24, z.y, "nuke", 0);
     for (let i = 0; i < b.gems; i++) this.dropPickup(z.x + (Math.random() - 0.5) * 60, z.y + (Math.random() - 0.5) * 60, "gem", 1);
     const coins = Math.round(b.coins * this.coinMul());
     this.dropPickup(z.x, z.y, "coin", Math.round(coins * 1.4));
@@ -1809,7 +1881,10 @@ export class Game {
     // than spending most of the wave waiting for one far-off edge column.
     const preferred = this.fieldObjective?.state === "active" && this.spawnedThisWave % 4 === 3 ? this.fieldObjective : null;
     for (let i = 0; i < 10; i++) {
-      const degrees = Math.random() * Math.PI * 2;
+      const momentum = Math.hypot(this.pvx, this.pvy);
+      const cutoff = !preferred && this.wave >= 13 && momentum > 45 && this.spawnedThisWave % 5 <= 1;
+      const lane = this.spawnedThisWave % 2 ? 1 : -1;
+      const degrees = cutoff ? Math.atan2(this.pvy, this.pvx) + lane * (0.50 + Math.random() * 0.55) : Math.random() * Math.PI * 2;
       const d = preferred ? 225 + Math.random() * 135 : 365 + Math.random() * 200;
       const x = (preferred?.x ?? this.px) + Math.cos(degrees) * d;
       const y = (preferred?.y ?? this.py) + Math.sin(degrees) * d;
@@ -1821,6 +1896,7 @@ export class Game {
   }
 
   private placeZombie(z: Zombie, def: ZombieDef, kind: ZombieKind, x: number, y: number, hpMul: number, speedMul: number): void {
+    for (const b of this.bullets) if (b.alive) b.hit.delete(z);
     z.kind = kind;
     z.def = def;
     z.boss = null;
@@ -1858,6 +1934,8 @@ export class Game {
       if (this.waveEvent === "rush" && (c.kind === "runner" || c.kind === "crawler")) return c.weight * 2.45;
       if (this.waveEvent === "flank" && (c.kind === "stalker" || c.kind === "runner")) return c.weight * 2.45;
       if (this.waveEvent === "toxic" && (c.kind === "spitter" || c.kind === "warden")) return c.weight * 2.9;
+      if (c.kind === "stalker" || c.kind === "shielder" || c.kind === "warden" || c.kind === "lurker")
+        return c.weight * this.pressure.specialistWeight;
       return c.weight;
     };
     for (const c of comp) total += weight(c);
@@ -1873,13 +1951,26 @@ export class Game {
     this.spawnedThisWave++;
     const scale = waveScale(this.wave);
     this.placeZombie(z, def, kind, pos.x, pos.y, scale.hpMul, scale.speedMul);
+    if (this.pressure.intensity > 0 && (kind === "runner" || kind === "stalker" || kind === "ghost"))
+      z.speed *= 1 + this.pressure.intensity * 0.39;
     // elites: rare, buffed, glowing, better loot
     if (this.wave >= 7 && kind !== "carrier" && Math.random() < Math.min(0.17, 0.055 + this.wave * 0.0035)) {
       z.elite = true;
-      z.maxHp = z.hp = z.maxHp * 3.2;
+      z.maxHp = z.hp = z.maxHp * this.pressure.eliteHp;
       z.speed *= 1.08;
     }
     return true;
+  }
+
+  private bossIngress(radius: number): { x: number; y: number } {
+    const start = this.runSeed % 16;
+    for (let i = 0; i < 16; i++) {
+      const a = (start + i * 5) * Math.PI / 8;
+      const d = 540 + (i % 3) * 55;
+      const x = this.px + Math.cos(a) * d, y = this.py + Math.sin(a) * d;
+      if (x >= 55 && x <= ARENA_W - 55 && y >= 55 && y <= ARENA_H - 55 && !this.hitObstacle(x, y, radius + 8)) return { x, y };
+    }
+    return this.edgeSpawnPos();
   }
 
   private spawnBoss(): void {
@@ -1888,11 +1979,12 @@ export class Game {
     const def = ZOMBIES.boss;
     const boss = bossForWave(this.wave);
     const tier = this.wave / 5;
-    const pos = this.edgeSpawnPos();
+    const pos = this.bossIngress(boss.radius);
+    this.bossRoute = []; this.routeClock = 0;
     this.placeZombie(z, def, "boss", pos.x, pos.y, 1, 1);
     z.boss = boss;
     z.def = { ...def, radius: boss.radius, damage: boss.damage, coins: [boss.coins, boss.coins], score: boss.score, colors: boss.colors };
-    z.maxHp = z.hp = boss.hp * (1 + (tier - 1) * 0.55);
+    z.maxHp = z.hp = boss.hp * (1 + 0.48 * Math.min(4, tier - 1) + 2.6 * (1 - Math.exp(-Math.max(0, tier - 5) / 9)));
     z.speed = boss.speed;
     z.spawnT = 1;
     z.shootCd = 2.5;
@@ -2276,23 +2368,53 @@ export class Game {
     this.audio.sfx("charge");
   }
 
+  private pursueBoss(z: Zombie, dt: number, dist: number, nx: number, ny: number): void {
+    const attack = z.boss!.attack;
+    const playerSpeed = Math.min(360, Math.max(this.char.speed * Math.min(this.speedMul(), 1.45), Math.hypot(this.pvx, this.pvy)));
+    const lead = attack === "charge" ? 0.30 : attack === "necro" ? 0.18 : 0.08;
+    const preferred = attack === "beam" ? 208 : attack === "venom" ? 160 : attack === "necro" ? 115 : 76;
+    const routeRadius = z.def.radius * 0.74;
+    const covered = this.obstacles.some(o => rectEntry(z, { x: this.px, y: this.py }, o, routeRadius) !== undefined);
+    const orbit = !covered && dist < preferred + 35;
+    const tangent = attack === "charge" ? 0.08 : attack === "beam" ? 0.38 : attack === "venom" ? 0.93 : 0.57;
+    const sign = dist < preferred ? -0.56 : 0.52;
+    const goal = orbit
+      ? { x: z.x + 82 * (nx * sign - ny * tangent * z.bossSide), y: z.y + 82 * (ny * sign + nx * tangent * z.bossSide) }
+      : { x: this.px + this.pvx * lead, y: this.py + this.pvy * lead };
+    this.routeClock -= dt;
+    if (this.routeClock <= 0 || (this.bossRoute.length > 0 && Math.hypot(goal.x - this.routeGoal.x, goal.y - this.routeGoal.y) > 95)) {
+      this.bossRoute = bossPath(z, goal, this.obstacles, routeRadius, ARENA_W, ARENA_H);
+      this.routeGoal = goal;
+      this.routeClock = 0.31;
+    }
+    while (this.bossRoute.length > 1 && Math.hypot(this.bossRoute[0].x - z.x, this.bossRoute[0].y - z.y) < 7) this.bossRoute.shift();
+    const next = this.bossRoute[0];
+    if (!next) return;
+    const dx = next.x - z.x, dy = next.y - z.y, d = Math.hypot(dx, dy);
+    if (d < 1) return;
+    const closeSpeed = attack === "charge" ? 0.60 : attack === "venom" ? 0.56 : 0.47;
+    const chaseRatio = dist > 265 || covered ? Math.min(1.38, 0.87 + (dist - 265) / 860 + this.pressure.intensity * 0.34 + (z.bossEnraged ? 0.11 : 0)) : closeSpeed;
+    const step = Math.min(d, playerSpeed * Math.max(closeSpeed, chaseRatio) * dt);
+    z.x += dx / d * step; z.y += dy / d * step;
+  }
+
   private updateBoss(z: Zombie, dt: number, dist: number, nx: number, ny: number): void {
     const b = z.boss!;
     z.warningT = 0; z.warningRange = 0; z.warningRadius = 0;
     z.poseT = Math.max(0, z.poseT - dt);
     z.bs = z.poseT;
     z.bossCooldown -= dt;
-    const extremeRange = Math.max(170, Math.min(355, window.innerWidth * 0.66));
+    const extremeRange = Math.max(190, Math.min(b.attack === "charge" ? 435 : 390, window.innerWidth * 0.72));
     // No new committed strike begins offscreen on compact mobile.
     const visible = z.x >= this.camX + 15 && z.x <= this.camX + window.innerWidth - 15 &&
       z.y >= this.camY + 15 && z.y <= this.camY + window.innerHeight - 15;
 
     if (z.bossPose === "idle") {
       z.angle = Math.atan2(ny, nx);
-      const sign = (b.attack === "venom" || b.attack === "beam") && dist < 155 ? -0.56 : 1;
-      this.moveEnemy(z, nx * sign - ny * z.bossSide * 0.18, ny * sign + nx * z.bossSide * 0.18, dt);
-      if (z.bossCooldown > 0 || !visible || dist > extremeRange || dist < z.def.radius + 22) return;
-      if (!z.bossEnraged && z.hp <= z.maxHp * 0.50) {
+      this.pursueBoss(z, dt, dist, nx, ny);
+      const covered = this.obstacles.some(o => rectEntry(z, { x: this.px, y: this.py }, o) !== undefined);
+      if (z.bossCooldown > 0 || !visible || dist > extremeRange || covered) return;
+      if (!z.bossEnraged && z.hp <= z.maxHp * (this.wave >= 20 ? 0.61 : 0.50)) {
         z.bossEnraged = true;
         z.bossBurstsLeft = 0;
         this.bossPose(z, "phase", 0.82);
@@ -2330,7 +2452,7 @@ export class Game {
         z.bossCycle++;
         this.bossPose(z, "idle", 0);
         const safePause = b.id === "gravos" && this.powerRoute === "safe" ? 0.24 : 0;
-        z.bossCooldown = (z.bossEnraged ? 0.64 : 1.0) + safePause;
+        z.bossCooldown = (z.bossEnraged ? 0.64 : 1.0) * this.pressure.bossTempo + safePause;
       }
       return;
     }
@@ -2360,7 +2482,7 @@ export class Game {
       if (z.poseT <= 0) this.finishBossAttack(z);
     } else if (b.attack === "charge") {
       const dx = Math.cos(z.angle), dy = Math.sin(z.angle);
-      const speed = z.bossEnraged ? 686 : 618;
+      const speed = (z.bossEnraged ? 686 : 618) * (1 + this.pressure.intensity * 0.22);
       const x = z.x + dx * speed * dt, y = z.y + dy * speed * dt;
       const hitWall = x < 32 || y < 32 || x > ARENA_W - 32 || y > ARENA_H - 32 ||
         this.hitObstacle(x, y, z.def.radius * 0.84);
@@ -2379,8 +2501,12 @@ export class Game {
         this.finishBossAttack(z, hitWall ? 0.38 : 0);
       }
     } else if (b.attack === "beam") {
-      this.bossBeam(z);
-      if (z.poseT <= 0) this.finishBossAttack(z);
+      if (z.poseT > 0) this.bossBeam(z);
+      else if (this.wave >= 20 && z.bossEnraged && !z.bossFollowup && z.nextPattern === 1 && visible) {
+        z.bossFollowup = true;
+        z.nextPattern = 0;
+        this.prepareBossStrike(z, dist, nx, ny);
+      } else this.finishBossAttack(z);
     } else if (b.attack === "necro" && z.shieldUp) {
       const anchor = z.bossAnchor;
       if (z.poseT <= 0 || !anchor || !anchor.alive || anchor.anchorOwner !== z) {
@@ -2438,6 +2564,11 @@ export class Game {
         const offsets = z.bossEnraged && z.nextPattern === 0 ? [-0.46, 0.04, 0.48]
           : z.nextPattern === 0 ? [-0.40, 0.31] : [-0.46, 0.05, 0.53];
         const radius = z.bossTargetDist;
+        if (this.wave >= 20 && z.bossEnraged) {
+          // A delayed far-side cut: a visible arc gives time to pick the other exit.
+          const fl = angle - z.bossSide * 0.66;
+          this.fireArcPoison(z, z.x + Math.cos(fl) * radius * 1.21, z.y + Math.sin(fl) * radius * 1.21, fl, 1.34);
+        }
         offsets.forEach((offset, i) => {
           const a = angle + offset * z.bossSide;
           const d = radius * (i % 2 ? 0.91 : 1.04);
@@ -2458,6 +2589,7 @@ export class Game {
             anchor.anchorOwner = z;
             anchor.hp = anchor.maxHp = Math.min(150, anchor.maxHp * 0.65);
             z.bossAnchor = anchor;
+            if (this.wave >= 25 && z.bossEnraged) this.summonMinion(z, "stalker");
             z.shieldUp = true;
             this.bossPose(z, "strike", 3.2);
             this.audio.sfx("wave");
@@ -2479,7 +2611,7 @@ export class Game {
     z.shieldUp = false;
     z.bossAnchor = null;
     z.bossBurstsLeft = 0;
-    this.bossPose(z, "recovery", rhythm.punish + extra);
+    this.bossPose(z, "recovery", Math.max(0.66, rhythm.punish * this.pressure.bossRecovery) + extra);
   }
 
   private bossBeam(z: Zombie): void {
@@ -2554,20 +2686,25 @@ export class Game {
         b.vx = vx * c - b.vy * s;
         b.vy = vx * s + b.vy * c;
       }
-      b.x += b.vx * dt;
-      b.y += b.vy * dt;
-      if (b.x < 0 || b.x > ARENA_W || b.y < 0 || b.y > ARENA_H) { b.alive = false; continue; }
-      if (this.pointInObstacle(b.x, b.y)) {
-        if (b.lob) this.explode(b.x, b.y, b.aoe, b.dmg, true);
-        else for (let i = 0; i < 3; i++) this.spawnParticle(b.x, b.y, "#8a98a8", 2, 90, 0.2);
-        b.alive = false;
-        continue;
-      }
-
+      const ax = b.x, ay = b.y, bx = ax + b.vx * dt, by = ay + b.vy * dt;
+      const from = { x: ax, y: ay }, to = { x: bx, y: by };
+      let wallT = Infinity;
+      for (const o of this.obstacles) wallT = Math.min(wallT, rectEntry(from, to, o) ?? Infinity);
+      const contacts: { z: Zombie; t: number }[] = [];
       for (const z of this.zombies) {
         if (!z.alive || z.spawnT > 0 || b.hit.has(z)) continue;
-        const dx = z.x - b.x, dy = (z.y - 12) - b.y;
-        if (dx * dx + dy * dy < (z.def.radius + 4) * (z.def.radius + 4)) {
+        if (ax === b.originX && ay === b.originY - 14 && (z.x - ax) * b.vx + (z.y - 12 - ay) * b.vy < 0) continue;
+        const t = circleEntry(ax, ay, bx, by, z.x, z.y - 12, z.def.radius + 4);
+        // The circle may overlap a thin wall. Do not hit through it.
+        if (t !== undefined && t < wallT &&
+            !this.obstacles.some(o => rectEntry(from, { x: z.x, y: z.y - 12 }, o) !== undefined)) contacts.push({ z, t });
+      }
+      contacts.sort((a, b) => a.t - b.t);
+      for (const { z, t } of contacts) {
+        if (!z.alive) continue;
+        b.x = ax + (bx - ax) * t;
+        b.y = ay + (by - ay) * t;
+        {
           if (b.lob) {
             this.explode(b.x, b.y, b.aoe, b.dmg, true);
             b.alive = false;
@@ -2596,6 +2733,17 @@ export class Game {
           if (b.pierce > 0) { b.pierce--; }
           else { b.alive = false; break; }
         }
+      }
+      if (!b.alive) continue;
+      if (wallT !== Infinity) {
+        b.x = ax + (bx - ax) * wallT;
+        b.y = ay + (by - ay) * wallT;
+        if (b.lob) this.explode(b.x, b.y, b.aoe, b.dmg, true);
+        else for (let i = 0; i < 3; i++) this.spawnParticle(b.x, b.y, "#8a98a8", 2, 90, 0.2);
+        b.alive = false;
+      } else {
+        b.x = bx; b.y = by;
+        if (b.x < 0 || b.x > ARENA_W || b.y < 0 || b.y > ARENA_H) b.alive = false;
       }
     }
   }
@@ -2748,6 +2896,35 @@ export class Game {
     }
   }
 
+  canActivateOrbital(): boolean {
+    return this.state === "playing" && this.wave >= ORBITAL_MIN_WAVE && !this.orbitalUsed &&
+      this.orbitalCharge >= ORBITAL_KILLS && this.zombies.some(z => z.alive && !z.boss && z.spawnT <= 0);
+  }
+
+  activateOrbital(): boolean {
+    if (!this.canActivateOrbital()) return false;
+    this.orbitalCharge = 0;
+    this.orbitalUsed = true;
+    this.orbitalBlast();
+    return true;
+  }
+
+  private orbitalBlast(): void {
+    this.audio.sfx("nuke");
+    this.nukeFlash = this.reduceMotion ? 0.09 : 0.55;
+    this.orbitalRing = 1;
+    this.shake(this.reduceMotion ? 0 : 11);
+    let kills = 0;
+    for (const z of this.zombies) {
+      if (!z.alive || z.boss || z.spawnT > 0) continue;
+      this.killZombie(z, 1, true);
+      kills++;
+    }
+    for (const b of this.ebullets) b.alive = false;
+    for (const zone of this.zones) if (!zone.friendly) zone.alive = false;
+    this.addText(this.px, this.py - 42, "ضربهٔ مداری • " + kills.toLocaleString("fa-IR") + " حذف", "#ffd69a");
+  }
+
   private collectPickup(p: Pickup): void {
     switch (p.kind) {
       case "coin":
@@ -2762,7 +2939,7 @@ export class Game {
         this.addText(p.x, p.y, `+${p.value} جم`, "#c084ff");
         break;
       case "medkit":
-        this.hp = Math.min(this.maxHp, this.hp + p.value + 3 * this.talentLevel("t_triage"));
+        this.hp = Math.min(this.maxHp, this.hp + (p.value + 3 * this.talentLevel("t_triage")) * (1 - 0.35 * this.pressure.intensity));
         this.audio.sfx("heal");
         this.addText(p.x, p.y, "+جان", "#6ee7a0");
         break;
@@ -2771,14 +2948,7 @@ export class Game {
         this.audio.sfx("xp");
         break;
       case "nuke": {
-        this.audio.sfx("nuke");
-        this.nukeFlash = this.reduceMotion ? 0.18 : 1;
-        this.shake(13);
-        for (const z of this.zombies) {
-          if (z.alive && !z.boss) this.killZombie(z);
-        }
-        for (const b of this.ebullets) b.alive = false;
-        this.addText(this.px, this.py - 40, "پاک‌سازی کامل!", "#ff2e2e");
+        this.orbitalBlast();
         break;
       }
       case "vacuum":
@@ -3038,7 +3208,7 @@ export class Game {
         return;
       }
     }
-    const final = dmg * (1 - this.armor());
+    const final = dmg * (1 - this.armor()) * this.pressure.enemyDamage;
     this.hp -= final;
     this.sinceHurt = 0; this.regenAcc = 0;
     if (!dot) {
