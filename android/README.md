@@ -1,11 +1,11 @@
-# BlockZ Survival for Android
+# BlockZ Blackout for Android
 
 This wrapper builds a small standalone, **offline test APK** from the same
 React/Vite canvas game in `app/`. It requires no account. Changing the native
 container does not change the game or desktop/browser release.
 
-- Package: `com.blockz.arena.survival`; minimum Android 11 (API 30), target API 34.
-- Survival installs alongside the original BlockZ and Eclipse APKs. Those apps and saves stay intact; local profiles are separate and do not migrate automatically.
+- Package: `com.blockz.arena.blackout`; minimum Android 11 (API 30), target API 34.
+- Blackout installs alongside the original BlockZ, Eclipse and Survival APKs. Those apps and saves stay intact; local profiles are separate and do not migrate automatically.
 - There is no Internet permission, no remote page, no JavaScript bridge, no
   native architecture-specific library. One APK covers supported devices.
 - The Vite JS and CSS are packaged into the local HTML with a restrictive CSP.
@@ -26,7 +26,7 @@ Manager names are `platforms;android-36` and `build-tools;36.0.0`.
 ```bash
 export JAVA_HOME=/path/to/jdk
 export ANDROID_SDK_ROOT=/path/to/android/sdk
-bash android/build-apk.sh /path/to/BlockZ-Survival-Android-test.apk
+bash android/build-apk.sh /path/to/BlockZ-Blackout-Neon-Android-test.apk
 ```
 
 The build runs the web production configuration first, unless explicitly given
@@ -34,7 +34,7 @@ an already-built bundle:
 
 ```bash
 BLOCKZ_BUILD_WEB=0 BLOCKZ_WEB_DIST=/absolute/path/to/dist \
-  bash android/build-apk.sh /path/to/BlockZ-Survival-Android-test.apk
+  bash android/build-apk.sh /path/to/BlockZ-Blackout-Neon-Android-test.apk
 ```
 
 The script verifies signature and alignment, prints APK metadata and creates a
@@ -51,7 +51,7 @@ Run the exact packaged web document in mobile-size Chromium after installation
 of app dependencies and Playwright's Chromium (or set `CHROMIUM_PATH`):
 
 ```bash
-node android/verify-packaged-web.mjs /path/to/BlockZ-Survival-Android-test.apk
+node android/verify-packaged-web.mjs /path/to/BlockZ-Blackout-Neon-Android-test.apk
 ```
 
 This checks offline loading, CSP, a new profile, wave one, the wrapper's Escape
