@@ -28,8 +28,58 @@ export interface ProfileSave {
   talentPoints: number;
   talents: Record<string, number>;
   runs: number;
+  introSeen?: boolean;
+  tutorialSeen?: boolean;
 }
 
+export interface HudPrefs {
+  btnScale: number;
+  btnOpacity: number;
+}
+
+export const DEFAULT_HUD_PREFS: HudPrefs = {
+  btnScale: 1,
+  btnOpacity: 0.88,
+};
+
+const HUD_PREFS_KEY = "blockz2.hudPrefs";
+
+export function readHudPrefs(): HudPrefs {
+  const raw = storage.get<Partial<HudPrefs>>(HUD_PREFS_KEY, {});
+  const btnScale = typeof raw.btnScale === "number" && Number.isFinite(raw.btnScale)
+    ? Math.max(0.85, Math.min(1.3, raw.btnScale)) : DEFAULT_HUD_PREFS.btnScale;
+  const btnOpacity = typeof raw.btnOpacity === "number" && Number.isFinite(raw.btnOpacity)
+    ? Math.max(0.45, Math.min(1.0, raw.btnOpacity)) : DEFAULT_HUD_PREFS.btnOpacity;
+  return { btnScale, btnOpacity };
+}
+
+export function writeHudPrefs(prefs: HudPrefs): void {
+  storage.set(HUD_PREFS_KEY, {
+    btnScale: Math.max(0.85, Math.min(1.3, Math.round(prefs.btnScale * 20) / 20)),
+    btnOpacity: Math.max(0.45, Math.min(1.0, Math.round(prefs.btnOpacity * 20) / 20)),
+  });
+}
+
+/** Snapshot taken before the wave following a cleared boss. Local, profile-scoped. */
+export interface RunCheckpoint {
+  version: 1;
+  wave: number;
+  seed: number;
+  charId: string;
+  weaponId: string;
+  secondaryId: string | null;
+  secondaryAmmo: number;
+  secondarySelected: boolean;
+  hp: number;
+  maxHp: number;
+  score: number;
+  kills: number;
+  upgrades: Record<string, number>;
+  perks: string[];
+  powerRoute?: "none" | "safe" | "risky";
+}
+
+const CHECKPOINT_PREFIX = "blockz2.checkpoint.";
 const PROFILES_KEY = "blockz2.profiles";
 const CURRENT_KEY = "blockz2.currentProfile";
 
@@ -40,6 +90,7 @@ export function defaultSave(): ProfileSave {
     coins: 0, gems: 0, unlocked: ["pistol"], selectedChar: "ranger", selectedWeapon: "pistol",
     highScore: 0, totalKills: 0, bestWave: 0,
     level: 1, xp: 0, talentPoints: 0, talents: {}, runs: 0,
+    introSeen: false, tutorialSeen: false,
   };
 }
 
@@ -80,6 +131,7 @@ export class Profiles {
   remove(id: string): void {
     this.list = this.list.filter((p) => p.id !== id);
     storage.remove("blockz2.save." + id);
+    storage.remove(CHECKPOINT_PREFIX + id);
     if (this.currentId === id) this.currentId = this.list[0]?.id ?? null;
     this.persist();
   }
@@ -106,4 +158,20 @@ export class Profiles {
   writeSave(id: string, save: ProfileSave): void {
     storage.set("blockz2.save." + id, save);
   }
+  readCheckpoint(id: string): RunCheckpoint | null {
+    const d = storage.get<RunCheckpoint | null>(CHECKPOINT_PREFIX + id, null);
+    if (!d || d.version !== 1 || !Number.isInteger(d.wave) || d.wave < 6 || (d.wave - 1) % 5 !== 0 ||
+        !Number.isInteger(d.seed) || !Number.isFinite(d.hp) || !Number.isFinite(d.maxHp) ||
+        d.hp <= 0 || d.hp > d.maxHp || d.maxHp > 1000 ||
+        !Number.isFinite(d.score) || !Number.isFinite(d.kills) ||
+        typeof d.charId !== "string" || typeof d.weaponId !== "string" ||
+        typeof d.upgrades !== "object" || !d.upgrades || !Array.isArray(d.perks)) return null;
+    return d;
+  }
+
+  writeCheckpoint(id: string, value: RunCheckpoint | null): void {
+    if (value) storage.set(CHECKPOINT_PREFIX + id, value);
+    else storage.remove(CHECKPOINT_PREFIX + id);
+  }
+
 }

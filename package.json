@@ -1,0 +1,13 @@
+{
+  "name": "blockz-survival-workspace",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npm --prefix app run dev",
+    "build": "npm --prefix app run build",
+    "check": "npm --prefix app run check",
+    "lint": "npm --prefix app run check",
+    "preview": "npm --prefix app run preview",
+    "test": "npm --prefix app exec -- vitest run"
+  }
+}
