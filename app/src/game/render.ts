@@ -1254,13 +1254,16 @@ function renderSurvivalTitle(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[]
   txt(ctx, ellipsize(ctx, stats, cw, 11), portrait ? textX : x + cw, profileY, 11, INK_DIM, portrait ? "center" : "right", 700);
 
   const checkpoint = g.checkpointWave();
+  const intermission = g.checkpointIntermission();
+  const resumeLabel = intermission === "perk" ? "ادامه • پاداش موج"
+    : intermission === "shop" ? "ادامه • فروشگاه" : `ادامه • موج ${checkpoint}`;
   const gap = 7, h = 48;
   compactButton(ctx, g, btns, { x, y: toolsY, w: checkpoint > 0 ? (cw - gap) * 0.44 : cw, h },
     checkpoint > 0 ? "نقشه‌ها" : "انتخاب نقشه", () => { g.audio.sfx("ui"); g.state = "select"; }, !checkpoint, false, undefined, "play");
   if (checkpoint > 0) {
     const ww = (cw - gap) * 0.44;
     compactButton(ctx, g, btns, { x: x + ww + gap, y: toolsY, w: cw - ww - gap, h },
-      `ادامه • نقشه ${g.checkpointMap()} موج ${checkpoint}`, () => { g.audio.sfx("ui"); g.resumeRun(); }, true, false, CYAN, "resume");
+      resumeLabel, () => { if (g.resumeRun()) g.audio.sfx("ui"); }, true, false, CYAN, "resume");
   }
   const actions: Array<{ label: string; action: () => void; icon?: UiIconKind }> = [
     { label: "آرسنال", icon: "arsenal", action: () => { g.audio.sfx("ui"); g.state = "arsenal"; } },

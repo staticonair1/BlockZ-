@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.blockz.arena.blackout.campaign"
+    package="com.blockz.arena.blackout.campaignfix"
     android:versionCode="1"
-    android:versionName="1.6.0-campaign-test">
+    android:versionName="1.6.1-campaign-test">
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
     <application
         android:allowBackup="false"
-        android:label="BlockZ Blackout Campaign"
+        android:label="BlockZ Campaign 1.6.1"
         android:icon="@drawable/blockz_icon"
         android:theme="@style/BlockZTheme"
         android:usesCleartextTraffic="false"

@@ -75,8 +75,27 @@ try {
       window.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape" }));
     });
     await page.waitForFunction(() => window.__game.state === "paused");
+    // A real menu tap following a submenu must continue the live wave, not get stuck paused.
+    for (const [index, screen] of [[1, "settings"], [3, "talents"]]) {
+      await tapButton(index, 5);
+      await page.waitForFunction(screen => window.__game.state === screen, screen);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => window.__game.state === "paused");
+      const before = await getAmmo();
+      await tapButton(0, 5);
+      await page.waitForFunction(() => window.__game.state === "playing" && window.__game.wave === 1);
+      assert.equal(await getAmmo(), before, "pause continue must not restart or fire");
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => window.__game.state === "paused");
+    }
+    await tapButton(4, 5);
+    await page.waitForFunction(() => window.__game.state === "title");
+    await tapButton(1, 8);
+    await page.waitForFunction(() => window.__game.state === "playing" && window.__game.wave === 1);
     await page.reload();
     await page.waitForFunction(() => window.__GAME_READY__ && window.__game?.profiles?.current?.name === "APK QA");
+    await tapButton(1, 8);
+    await page.waitForFunction(() => window.__game.state === "playing" && window.__game.wave === 1);
     if (width === 844) {
       const fixture = async (wave, map) => {
         await page.evaluate(({ wave, map }) => {
@@ -184,7 +203,7 @@ try {
     assert.deepEqual(unexpected, [], "the packaged offline game attempted to fetch an external resource");
     assert.deepEqual(errors, [], "browser errors, including any CSP failures");
     await context.close();
-    console.log(`PASS APK HTML ${width}×${height}: landscape viewport, offline CSP, renders game, wave 1, two-finger movement/fire and touch cancellation, simulated Android Back pauses, local profile persists, zero outbound loads/errors.`);
+    console.log(`PASS APK HTML ${width}×${height}: landscape viewport, offline CSP, renders game, wave 1, two-finger movement/fire and touch cancellation, pause/continue after settings and talents, title continue after exit and reload, zero outbound loads/errors.`);
   }
   const desktop = await browser.newContext({ offline: true, viewport: { width: 1280, height: 720 } });
   await desktop.route(origin, route => route.fulfill({ contentType: "text/html; charset=utf-8", body: content }));

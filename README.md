@@ -58,7 +58,7 @@ npx --no-install vitest run
 bash android/build-apk.sh
 ```
 
-خروجی پیش‌فرض: `android/.build/BlockZ-Blackout-Campaign-Android-test.apk`. این بیلد آزمایشی با شناسهٔ `com.blockz.arena.blackout.campaign` کنار Siege و نسخه‌های پیشین نصب می‌شود و ذخیره‌های قبلی را تغییر نمی‌دهد یا منتقل نمی‌کند. برای بیلدهای بعدی با همین شناسه، کلید امضا را خصوصی و ثابت نگه دار. راهنمای جزئی‌تر: [ساخت و تأیید Android](android/README.md).
+خروجی پیش‌فرض: `android/.build/BlockZ-Blackout-Campaign-1.6.1-Android-test.apk`. نسخهٔ ۱٫۶٫۱ برگشت از تنظیمات/تلنت‌ها به موج زنده و سازگاری خواندن ذخیره با WebView قدیمی را اصلاح می‌کند. این بیلد آزمایشی با شناسهٔ `com.blockz.arena.blackout.campaignfix` کنار نسخهٔ ۱٫۶٫۰ و نسخه‌های پیشین نصب می‌شود. ذخیره‌های قبلی دست‌نخورده می‌مانند و منتقل نمی‌شوند. برای بیلدهای بعدی با همین شناسه، کلید امضا را خصوصی و ثابت نگه دار. راهنمای ساخت: [Android](android/README.md).
 
 ## حقوق و مجوز
 

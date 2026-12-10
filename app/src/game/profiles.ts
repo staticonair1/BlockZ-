@@ -178,7 +178,7 @@ export class Profiles {
   }
   readCheckpoint(id: string): RunCheckpoint | null {
     const profile = this.readSave(id);
-    const d = Object.hasOwn(profile, "campaignCheckpoint") ? profile.campaignCheckpoint :
+    const d = Object.prototype.hasOwnProperty.call(profile, "campaignCheckpoint") ? profile.campaignCheckpoint :
       storage.get<RunCheckpoint | null>(CHECKPOINT_PREFIX + id, null);
     if (!d || (d.version !== 1 && d.version !== 2) ||
         !Number.isInteger(d.wave) || d.wave < 1 || d.wave > 100 ||

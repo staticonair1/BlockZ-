@@ -636,6 +636,10 @@ export class Game {
   checkpointWave(): number { return this.checkpoint?.wave ?? 0; }
   checkpointMap(): number { return this.checkpoint ? this.checkpoint.campaignMap ?? 1 : 0; }
 
+  checkpointIntermission(): "perk" | "shop" | null {
+    return this.checkpoint?.intermission?.state ?? null;
+  }
+
   requestStartRun(): void {
     if (this.checkpoint) {
       this.focusedBtnIdx = -1;
@@ -1006,15 +1010,12 @@ export class Game {
   }
 
   togglePause(): void {
+    if (this.state !== "playing" && this.state !== "paused") return;
     this.input.clearPointers?.();
-    if (this.state === "playing") {
-      this.prevState = this.state;
-      this.state = "paused";
-      this.audio.sfx("ui");
-    } else if (this.state === "paused") {
-      this.state = this.prevState;
-      this.audio.sfx("ui");
-    }
+    this.focusedBtnIdx = -1;
+    // prevState is a submenu return address (settings/talents), not a live-run state.
+    this.state = this.state === "paused" ? "playing" : "paused";
+    this.audio.sfx("ui");
   }
 
   private updatePlaying(dt: number): void {

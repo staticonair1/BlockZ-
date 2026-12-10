@@ -47,6 +47,40 @@ function leaveShop(g: Game) {
 }
 
 describe("campaign run and profile", () => {
+  it("resumes the live wave after opening settings or talents from pause", () => {
+    const g = create();
+    g.startRun();
+    g.hp -= 12;
+    const before = [g.wave, g.hp, g.primary?.ammo];
+    for (const screen of ["settings", "talents"] as const) {
+      g.togglePause();
+      expect(g.state).toBe("paused");
+      if (screen === "settings") g.openSettings("paused");
+      else { g.prevState = "paused"; g.state = "talents"; }
+      keys.add("Escape");
+      g.update(tick);
+      expect(g.state).toBe("paused");
+      g.togglePause();
+      expect(g.state).toBe("playing");
+      expect([g.wave, g.hp, g.primary?.ammo]).toEqual(before);
+    }
+  });
+
+  it("reads saves on WebViews without Object.hasOwn", () => {
+    const g = create();
+    g.startRun();
+    const id = g.profiles.current!.id;
+    const had = Object.hasOwn;
+    let wave: number | undefined;
+    try {
+      Object.defineProperty(Object, "hasOwn", { value: undefined });
+      wave = g.profiles.readCheckpoint(id)?.wave;
+    } finally {
+      Object.defineProperty(Object, "hasOwn", { value: had });
+    }
+    expect(wave).toBe(1);
+  });
+
   it("goes through all 300 encounter transitions; only clearing each final boss unlocks its successor", () => {
     let g = create();
     const seenFinals = new Set<string>();

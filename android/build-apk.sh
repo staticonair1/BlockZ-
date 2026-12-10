@@ -10,7 +10,7 @@ PLATFORM="${BLOCKZ_ANDROID_PLATFORM:-36}"
 BUILD_TOOLS="${BLOCKZ_ANDROID_BUILD_TOOLS:-36.0.0}"
 SDK_TOOLS="$SDK/build-tools/$BUILD_TOOLS"
 ANDROID_JAR="$SDK/platforms/android-$PLATFORM/android.jar"
-OUT="${1:-$HERE/.build/BlockZ-Blackout-Campaign-Android-test.apk}"
+OUT="${1:-$HERE/.build/BlockZ-Blackout-Campaign-1.6.1-Android-test.apk}"
 WEB_ROOT="${BLOCKZ_WEB_DIST:-$WEB/dist}"
 BUILD_WEB="${BLOCKZ_BUILD_WEB:-1}"
 CACHE="$HERE/.build"
@@ -74,7 +74,7 @@ fi
 "$SDK_TOOLS/zipalign" -c -P 16 4 "$WORK/signed.apk"
 "$SDK_TOOLS/apksigner" verify --verbose --print-certs "$WORK/signed.apk"
 "$SDK_TOOLS/aapt2" dump badging "$WORK/signed.apk" > "$WORK/badging.txt"
-grep -q "^package: name='com.blockz.arena.blackout.campaign' versionCode='1' versionName='1.6.0-campaign-test'" "$WORK/badging.txt" \
+grep -q "^package: name='com.blockz.arena.blackout.campaignfix' versionCode='1' versionName='1.6.1-campaign-test'" "$WORK/badging.txt" \
   || fail "APK is not the expected side-by-side Blackout package/version."
 grep -q "^launchable-activity: name='com.blockz.arena.survival.MainActivity'" "$WORK/badging.txt" \
   || fail "Blackout launch activity missing."
