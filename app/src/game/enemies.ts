@@ -2,7 +2,7 @@
  * enemies.ts — zombie spawning (pack patterns, themes, elites, mutators) and per-kind AI.
  */
 import type { Game } from "./game";
-import { ZOMBIES, ELITE_AFFIXES, waveComposition, bossForWave, type ZombieKind, type EliteAffix } from "./data";
+import { ZOMBIES, ELITE_AFFIXES, waveComposition, type ZombieKind, type EliteAffix } from "./data";
 import type { Zombie } from "./types";
 import { obtain, rr } from "./util";
 import { updateBoss, initBoss } from "./bosses";
@@ -131,16 +131,16 @@ export function spawnMinion(g: Game, kind: ZombieKind, x: number, y: number, hpS
 export function spawnBoss(g: Game): void {
   const z = obtain(g.zombies);
   if (!z) return;
-  const b = bossForWave(g.wave);
+  const b = g.bossDefinition();
   const tier = g.wave / 5;
   // far side from the player
-  const ang = Math.atan2(g.ah / 2 - g.py, g.aw / 2 - g.px) + (Math.random() - 0.5) * 0.6;
+  const ang = Math.atan2(g.ah / 2 - g.py, g.aw / 2 - g.px) + (g.waveRandom() - 0.5) * 0.6;
   const x = Math.max(120, Math.min(g.aw - 120, g.px + Math.cos(ang) * 620));
   const y = Math.max(120, Math.min(g.ah - 120, g.py + Math.sin(ang) * 620));
   placeZombie(g, z, "boss", x, y, 1, 1);
   z.boss = b;
   z.def = { ...ZOMBIES.boss, radius: b.radius, damage: b.damage, score: b.score, coins: [b.coins, b.coins + 20], colors: b.colors, extra: b.extra, speed: b.speed };
-  z.maxHp = z.hp = b.hp * (1 + (tier - 1) * 0.6) * g.diff.hp;
+  z.maxHp = z.hp = b.hp * (g.campaignSector ? (1 + (Math.min(tier, 10) - 1) * 0.48 + Math.max(0, tier - 10) * 0.20) : (1 + (tier - 1) * 0.6)) * g.diff.hp;
   z.speed = b.speed;
   z.spawnT = 1.5;
   z.nextT = 2.6;
@@ -261,7 +261,11 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
     case "runner": case "crawler": {
       // curved flanking approach
       const w = dist > 150 ? Math.sin(z.phase * 0.12 + z.aiA) * 0.6 : 0;
-      step(z, toPlayer + w, spd, dt);
+      if (g.perimeterPressure > 3 && dist > 145 && z.strafe > 0) {
+        const lx = Math.max(100, Math.min(g.aw - 100, g.px + g.pvx * 0.8));
+        const ly = Math.max(100, Math.min(g.ah - 100, g.py + g.pvy * 0.8));
+        step(z, Math.atan2(ly - z.y, lx - z.x), spd, dt);
+      } else step(z, toPlayer + w, spd, dt);
       break;
     }
     case "swarmer": case "mini": {

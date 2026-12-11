@@ -1,0 +1,75 @@
+import { BOSSES, MAPS, type BossDef, type MapDef, type PerkDef, type WaveKind } from "./data";
+import type { Checkpoint } from "./profiles";
+
+export const CAMPAIGN_WAVES = 100;
+export const CAMPAIGN_INTERVAL = 10;
+export const CAMPAIGN_MAPS = [
+  { id: "city", name: "شهر خاموش", terrain: "city", radio: "ارتباط شهر قطع شده. گرهٔ اول را دوباره روشن کن.", boss: 3 },
+  { id: "foundry", name: "ریخته‌گری قرمز", terrain: "volcano", radio: "خط کوره تنها مسیر رساندن برق به آزمایشگاه است.", boss: 5 },
+  { id: "lab", name: "آزمایشگاه صفر", terrain: "lab", radio: "منشأ آلودگی همین‌جاست. شبکهٔ قرنطینه را پس بگیر.", boss: 9 },
+] as const;
+export type Sector = typeof CAMPAIGN_MAPS[number]["id"];
+export const ROLES = [
+  { id: "guard", name: "نگهبان", detail: "+۲۵ جان، ۸٪ آسیب کمتر" },
+  { id: "scout", name: "پیشاهنگ", detail: "مهارت سریع‌تر، ۱۲ جان کمتر" },
+  { id: "tech", name: "مهندس", detail: "خشاب بزرگ‌تر، ۸ جان کمتر" },
+] as const;
+export type Role = typeof ROLES[number]["id"];
+export type Offer = { id: string; kind: "perk" | "weapon" | "stat" | "shield" | "heal"; label: string; desc: string; cost: number; icon: string; taken: boolean; ref: string };
+export interface RunSave extends Checkpoint {
+  seed: number; wave: number; role: Role; phase: "playing" | "perk" | "shop";
+  x: number; y: number; usingSecondary: boolean; ammo: number; secondaryAmmo: number;
+  secondaryTemp: boolean; revives: number[]; pendingShield: number; shield: number;
+  dmgBoost: number; skillCd: number; dashCd: number;
+  rerolls: number; heals: number; crates: number; offers: Offer[]; choices: PerkDef["id"][];
+  runCoins: number; runBosses: number; runElites: number; runTime: number; bestCombo: number;
+}
+export interface SectorSave { best: number; resume?: RunSave; milestone?: RunSave; }
+export interface CampaignSave { version: 1; last: Sector; sectors: Partial<Record<Sector, SectorSave>> }
+export const newCampaign = (): CampaignSave => ({version: 1, last: "city", sectors: {}});
+const knownRole = (r: Role) => ROLES.some(x => x.id === r);
+function validRun(r: RunSave | undefined): r is RunSave {
+  return !!r && Number.isInteger(r.wave) && r.wave >= 1 && r.wave <= CAMPAIGN_WAVES &&
+    Number.isFinite(r.seed) && Number.isFinite(r.hp) && Number.isFinite(r.maxHp) && r.maxHp > 0 &&
+    ["playing", "shop", "perk"].includes(r.phase) && knownRole(r.role) &&
+    Array.isArray(r.choices) && Array.isArray(r.offers) && Array.isArray(r.perks) && Array.isArray(r.revives) &&
+    !!r.upgrades && typeof r.upgrades === "object";
+}
+export function normalizeCampaign(value?: CampaignSave): CampaignSave {
+  const out = newCampaign();
+  if (value?.version !== 1 || !value.sectors) return out;
+  for (const {id} of CAMPAIGN_MAPS) {
+    const s = value.sectors[id]; if (!s) continue;
+    const best = Number.isInteger(s.best) ? Math.min(CAMPAIGN_WAVES, Math.max(0, s.best)) : 0;
+    out.sectors[id] = {best, resume: validRun(s.resume) ? s.resume : validRun(s.milestone) ? s.milestone : undefined,
+      milestone: validRun(s.milestone) ? s.milestone : undefined};
+  }
+  if (isUnlocked(out, value.last)) out.last = value.last;
+  return out;
+}
+export const sectorDef = (id: Sector) => CAMPAIGN_MAPS.find(x => x.id === id) ?? CAMPAIGN_MAPS[0];
+export function isUnlocked(c: CampaignSave, id: Sector): boolean {
+  const i = CAMPAIGN_MAPS.findIndex(x => x.id === id);
+  return i === 0 || (i > 0 && (c.sectors[CAMPAIGN_MAPS[i - 1].id]?.best ?? 0) >= CAMPAIGN_WAVES);
+}
+export function campaignMap(id: Sector): MapDef {
+  const s = sectorDef(id);
+  const base = MAPS.find(m => m.id === s.terrain) ?? MAPS[0];
+  return { ...base, faName: s.name };
+}
+export function plannedEvent(wave: number, sector: Sector): WaveKind | undefined {
+  if (wave < 6 || wave >= 100 || wave % 5 === 0) return undefined;
+  const i = CAMPAIGN_MAPS.findIndex(x => x.id === sector);
+  if (wave % 10 === 7) return (["elite", "horde", "survive"] as const)[i];
+  if (wave >= 41 && wave % 10 === 3) return (["survive", "elite", "horde"] as const)[i];
+  return undefined;
+}
+export function finalBoss(id: Sector): BossDef {
+  const base = BOSSES[sectorDef(id).boss];
+  if (id === "city") return { ...base, id: "circuit-ghost", faName: "شبح شبکه", title: "فرماندهٔ شهر خاموش",
+    attacks: [["volley", "charge", "mines"], ["shield", "sweep", "charge"], ["charge", "wall", "shield", "sweep"]], desc: "فشار جناحی، سپر و پرتو شبکه" };
+  if (id === "foundry") return { ...base, id: "circuit-furnace", faName: "قلب کوره", title: "نگهبان ریخته‌گری",
+    attacks: [["fireTrail", "meteor", "slam"], ["meteor", "leapslam", "fireTrail"], ["meteor", "fireTrail", "wall", "leapslam"]], desc: "زمین داغ و جهش میان مسیرهای امن" };
+  return { ...base, id: "circuit-core", faName: "هستهٔ قرنطینه", title: "آخرین گره",
+    attacks: [["summon", "beam", "mines"], ["vortex", "shield", "summon", "wall"], ["vortex", "wall", "sweep", "spikes", "summon"]], desc: "گرداب، قرنطینه و موج‌های احضار" };
+}

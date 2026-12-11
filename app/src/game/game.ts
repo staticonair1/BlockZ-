@@ -17,11 +17,13 @@ import type { AudioSystem } from "./audio";
 import type { Zombie, Bullet, EBullet, Particle, Pickup, FloatText, Zone, BeamFx, Telegraph, Mine, Turret, WeaponSlot, PickupKind } from "./types";
 import { generateLayout, buildStaticLayer, makeDecalLayer, clearDecals, splat, scorch, type Obstacle, type Terrain, type DecalLayer, makeRng } from "./world";
 import * as En from "./enemies";
+import { campaignMap, CAMPAIGN_INTERVAL, CAMPAIGN_WAVES, finalBoss, isUnlocked, newCampaign,
+  normalizeCampaign, plannedEvent, sectorDef, type Role, type RunSave, type Sector } from "./campaign";
 import * as Bo from "./bosses";
 
 export type UiState =
   | "profile" | "profileNew" | "profileEdit" | "title" | "select" | "arsenal" | "talents" | "store" | "missions" | "settings"
-  | "perk" | "playing" | "shop" | "paused" | "gameover";
+  | "campaign" | "campaignWon" | "perk" | "playing" | "shop" | "paused" | "gameover";
 
 export const MAGNET_BASE = 100;
 export const MAX_ZOMBIES = 170;
@@ -39,6 +41,16 @@ export class Game {
 
   // ---------------------------------------------------------------- meta (persisted per profile)
   wallet = { coins: 0, gems: 0 };
+  campaign = newCampaign();
+  campaignSector: Sector | null = null;
+  campaignChoice: Sector = "city";
+  campaignRole: Role = "guard";
+  get campaignResume() { return this.campaign.sectors[this.campaign.last]?.resume; }
+  private restoringWave = false;
+  private campaignReplay = false;
+  perimeterPressure = 0;
+  private perimeterDirection = 0;
+  waveRandom = Math.random;
   unlocked = new Set<string>(["pistol"]);
   unlockedChars = new Set<string>(["ranger"]);
   skinsOwned = new Set<string>();
@@ -235,11 +247,17 @@ export class Game {
     this.missions = d.missions; this.daily = d.daily;
     this.achClaimed = new Set(d.achClaimed);
     this.checkpoint = d.checkpoint;
+    this.campaign = normalizeCampaign(d.campaign);
+    this.campaignSector = null;
+    this.campaignChoice = this.campaign.last;
     this.profileName = p.name; this.profileColor = p.color;
     this.ensureMissions();
   }
 
-  save(): void {
+  save(boundary = false): void {
+    // Economy and achievements earned mid-wave commit with the wave clear, not a close/reopen.
+    if (this.campaignSector && (this.state === "playing" || this.state === "paused" || this.prevState === "paused" && this.state === "settings") && !boundary) return;
+    if (this.campaignSector && (this.state === "shop" || this.state === "perk")) this.storeCampaign(this.state);
     const p = this.profiles.current;
     if (!p) return;
     const d: ProfileSave = {
@@ -251,7 +269,7 @@ export class Game {
       highScore: this.highScore, totalKills: this.totalKills, bestWave: this.bestWave, bosses: this.bossesKilled,
       level: this.level, xp: this.xp, talentPoints: this.talentPoints, talents: { ...this.talents },
       runs: this.runs, playTime: this.playTime, missions: this.missions, daily: this.daily,
-      achClaimed: [...this.achClaimed], checkpoint: this.checkpoint,
+      achClaimed: [...this.achClaimed], checkpoint: this.checkpoint, campaign: this.campaign,
     };
     this.profiles.writeSave(p.id, d);
   }
@@ -568,7 +586,7 @@ export class Game {
     return Math.max(0.7, this.char.dashCd * (1 - 0.04 * this.talentLevel("t_dash")) *
       (this.char.passive === "volt" ? 0.8 : 1) * (1 - 0.1 * this.upg("dash")));
   }
-  skillCdMax(): number { return this.char.skillCd * (1 - 0.12 * this.upg("skill")); }
+  skillCdMax(): number { return this.char.skillCd * (1 - 0.12 * this.upg("skill")) * (this.campaignSector && this.campaignRole === "scout" ? 0.8 : 1); }
   reloadMul(): number { return (1 + 0.18 * this.upg("reload") + 0.05 * this.talentLevel("t_reload")) * (this.perks.has("gunsmith") ? 1.35 : 1); }
   activeSlot(): WeaponSlot | null { return this.usingSecondary && this.secondary ? this.secondary : this.primary; }
   iframeBonus(): number { return 0.05 * this.talentLevel("t_dodge"); }
@@ -578,7 +596,7 @@ export class Game {
 
   setupMap(stage: number, first = false): void {
     this.stage = stage;
-    this.map = mapForStage(stage);
+    this.map = this.campaignSector ? campaignMap(this.campaignSector) : mapForStage(stage);
     this.aw = this.map.aw; this.ah = this.map.ah;
     this.mapSeed = (this.runSeed * 7919 + stage * 104729) >>> 0;
     const layout = generateLayout(this.map, this.mapSeed);
@@ -639,6 +657,8 @@ export class Game {
 
   private resetRunState(): void {
     this.runSeed = (Math.random() * 1e9) | 0;
+    this.pendingShield = 0; this.campaignReplay = false; this.perimeterPressure = 0; this.perimeterDirection = 0;
+    this.waveRandom = Math.random;
     this.diff = DIFFICULTIES.find((d) => d.id === this.difficultyId) ?? DIFFICULTIES[0];
     this.char = CHARACTERS.find((c) => c.id === this.selectedChar) ?? CHARACTERS[0];
     this.charColors = this.charColorsFor(this.char);
@@ -676,8 +696,80 @@ export class Game {
     }
   }
 
-  startRun(): void {
+  startRun(): void { this.beginRun(null); }
+
+  startCampaign(id: Sector, role: Role): void {
+    if (!isUnlocked(this.campaign, id) || this.campaign.sectors[id]?.resume) return;
+    this.campaignChoice = id; this.campaignRole = role;
+    this.campaign.last = id;
+    this.campaign.sectors[id] ??= { best: 0 };
+    this.beginRun(id);
+    this.toast(sectorDef(id).radio, "#7de3ff");
+  }
+
+  private storeCampaign(phase: RunSave["phase"]): void {
+    if (!this.campaignSector || !this.primary) return;
+    const slot = this.campaign.sectors[this.campaignSector] ??= {best: 0};
+    slot.resume = {
+      wave: this.wave, stage: this.stage, seed: this.runSeed, phase, role: this.campaignRole, retries: 0,
+      charId: this.char.id, weaponId: this.primary.def.id, secondaryId: this.secondary?.def.id ?? null,
+      upgrades: {...this.upgrades}, perks: [...this.perks], hp: this.hp, maxHp: this.maxHp,
+      score: this.score, kills: this.kills, reviveLeft: false, xpBoost: this.xpBoost, skillLvl: 0, savedAt: Date.now(),
+      difficulty: this.diff.id, x: this.px, y: this.py, usingSecondary: this.usingSecondary,
+      ammo: this.primary.ammo, secondaryAmmo: this.secondary?.ammo ?? 0, secondaryTemp: this.secondary?.temp ?? false,
+      revives: [...this.revives], pendingShield: this.pendingShield, shield: this.shieldT,
+      dmgBoost: this.powerDmgT, skillCd: this.skillCd, dashCd: this.dashCd, rerolls: this.rerolls,
+      heals: this.healsThisWave, crates: this.cratesBought, offers: this.offers.map(x => ({...x})),
+      choices: this.perkChoices.map(x => x.id), runCoins: this.runCoins, runBosses: this.runBosses,
+      runElites: this.runElites, runTime: this.runTime, bestCombo: this.bestCombo,
+    };
+  }
+
+  continueCampaign(id = this.campaign.last): void {
+    const run = this.campaign.sectors[id]?.resume;
+    if (!isUnlocked(this.campaign, id) || !run) return;
+    this.campaignSector = id; this.campaign.last = id;
+    this.campaignRole = run.role;
+    this.selectedChar = run.charId; this.difficultyId = run.difficulty;
     this.resetRunState();
+    this.runSeed = run.seed;
+    this.wave = run.wave;
+    this.setupMap(1);
+    this.px = Number.isFinite(run.x) ? run.x : this.aw / 2;
+    this.py = Number.isFinite(run.y) ? run.y : this.ah / 2;
+    this.camX = this.px - this.viewW / 2; this.camY = this.py - this.viewH / 2;
+    this.clearDecalsNow();
+    this.hp = run.hp; this.maxHp = run.maxHp;
+    this.upgrades = {...run.upgrades}; this.perks = new Set(run.perks);
+    const def = WEAPONS.find(w => w.id === run.weaponId) ?? WEAPONS[0];
+    const secondary = WEAPONS.find(w => w.id === run.secondaryId);
+    this.primary = this.makeSlot(def, false); this.primary.ammo = Math.min(this.primary.magMax, run.ammo);
+    if (secondary) { this.secondary = this.makeSlot(secondary, run.secondaryTemp); this.secondary.ammo = Math.min(this.secondary.magMax, run.secondaryAmmo); }
+    this.usingSecondary = !!this.secondary && run.usingSecondary;
+    this.revives = [...run.revives]; this.pendingShield = run.pendingShield; this.shieldT = run.shield;
+    this.powerDmgT = run.dmgBoost; this.skillCd = run.skillCd; this.dashCd = run.dashCd;
+    this.rerolls = run.rerolls; this.healsThisWave = run.heals; this.cratesBought = run.crates;
+    this.offers = run.offers.map(x => ({...x}));
+    this.perkChoices = run.choices.flatMap(id => PERKS.filter(p => p.id === id));
+    this.kills = run.kills; this.score = run.score; this.runCoins = run.runCoins; this.runBosses = run.runBosses;
+    this.runElites = run.runElites; this.runTime = run.runTime; this.bestCombo = run.bestCombo; this.xpBoost = run.xpBoost;
+    this.go(run.phase); this.input.setMenuMode(run.phase !== "playing");
+    if (run.phase === "playing") {
+      this.wave--;
+      this.restoringWave = true;
+      try { this.nextWave(); } finally { this.restoringWave = false; }
+    }
+    this.save(true);
+    this.toast(`ادامهٔ ${sectorDef(id).name} · موج ${run.wave}`, "#7de3ff");
+  }
+
+  private beginRun(sector: Sector | null): void {
+    this.campaignSector = sector;
+    this.resetRunState();
+    if (sector) {
+      this.maxHp += this.campaignRole === "guard" ? 25 : this.campaignRole === "scout" ? -12 : -8;
+      this.hp = this.maxHp;
+    }
     const wdef = WEAPONS.find((w) => w.id === this.selectedWeapon) ?? WEAPONS[0];
     this.primary = this.makeSlot(wdef, false);
     this.wave = 0;
@@ -693,13 +785,14 @@ export class Game {
     this.state = "playing";
     this.input.setMenuMode(false);
     this.audio.startMusic(1);
-    this.save();
+    if (!sector) this.save();
     this.nextWave();
   }
 
   continueFromCheckpoint(): void {
     const cp = this.checkpoint;
     if (!cp || cp.retries <= 0) return;
+    this.campaignSector = null;
     cp.retries--;
     this.selectedChar = cp.charId;
     this.difficultyId = cp.difficulty;
@@ -762,7 +855,7 @@ export class Game {
 
   makeSlot(def: WeaponDef, temp: boolean): WeaponSlot {
     const wl = weaponLevelMul(this.weaponLevel(def.id));
-    const mag = Math.max(1, Math.round(def.magSize * wl.mag * (1 + 0.2 * this.upg("ammo")) * (this.perks.has("gunsmith") ? 1.25 : 1)));
+    const mag = Math.max(1, Math.round(def.magSize * wl.mag * (this.campaignSector && this.campaignRole === "tech" ? 1.18 : 1) * (1 + 0.2 * this.upg("ammo")) * (this.perks.has("gunsmith") ? 1.25 : 1)));
     return { def, ammo: mag, magMax: mag, fireT: 0, reloadT: 0, reloadMax: 1, temp, chargeT: 0, burstLeft: 0, burstT: 0, alt: 1, spin: 0 };
   }
 
@@ -770,7 +863,7 @@ export class Game {
     for (const s of [this.primary, this.secondary]) {
       if (!s) continue;
       const wl = weaponLevelMul(this.weaponLevel(s.def.id));
-      const nm = Math.max(1, Math.round(s.def.magSize * wl.mag * (1 + 0.2 * this.upg("ammo")) * (this.perks.has("gunsmith") ? 1.25 : 1)));
+      const nm = Math.max(1, Math.round(s.def.magSize * wl.mag * (this.campaignSector && this.campaignRole === "tech" ? 1.18 : 1) * (1 + 0.2 * this.upg("ammo")) * (this.perks.has("gunsmith") ? 1.25 : 1)));
       s.ammo = Math.min(nm, s.ammo + Math.max(0, nm - s.magMax));
       s.magMax = nm;
     }
@@ -780,7 +873,16 @@ export class Game {
 
   nextWave(): void {
     this.wave++;
-    const newStage = stageForWave(this.wave);
+    const sector = this.campaignSector;
+    const newStage = sector ? 1 : stageForWave(this.wave);
+    const rndWave = sector ? makeRng((this.runSeed ^ Math.imul(this.wave, 2654435761)) >>> 0) : Math.random;
+    this.waveRandom = rndWave;
+    this.perimeterPressure = 0; this.perimeterDirection = 0;
+    if (sector) {
+      this.clearPools();
+      this.bossRef = null; this.bossAlive = false;
+      this.campaignReplay = this.wave <= (this.campaign.sectors[sector]?.best ?? 0);
+    }
     if (newStage !== this.stage) {
       this.setupMap(newStage);
       this.px = this.aw / 2; this.py = this.ah / 2;
@@ -789,15 +891,19 @@ export class Game {
       this.stageBannerT = 3.4;
       this.audio.sfx("wave");
     }
-    this.track("wave", this.wave, true);
-    this.scale = waveScale(this.wave);
+    if (!this.restoringWave) this.track("wave", this.wave, true);
+    this.scale = waveScale(sector ? Math.min(this.wave, 50) : this.wave);
+    if (sector && this.wave > 50) {
+      this.scale.hpMul *= 1 + (this.wave - 50) / 180;
+      this.scale.dmgMul *= 1 + (this.wave - 50) / 260;
+    }
     this.healsThisWave = 0; this.dmgTakenThisWave = 0; this.lastStandReady = true;
     this.waveBannerT = 3;
     this.eliteQueue = 0; this.toxicT = 2;
     const boss = isBossWave(this.wave);
     this.mutator = null; this.theme = "mixed";
     const base = waveSize(this.wave);
-    const rnd = Math.random();
+    const rnd = rndWave();
     if (boss) {
       this.waveKind = "boss";
     } else if (this.wave >= 3 && rnd < 0.13) this.waveKind = "survive";
@@ -807,8 +913,9 @@ export class Game {
 
     if (this.wave >= 4 && !boss) {
       const themes = Object.keys(THEMES) as WaveTheme[];
-      if (Math.random() < 0.75) this.theme = themes[1 + ((Math.random() * (themes.length - 1)) | 0)];
-      if (Math.random() < Math.min(0.55, 0.12 + this.wave * 0.02)) this.mutator = MUTATORS[(Math.random() * MUTATORS.length) | 0].id;
+      if (rndWave() < 0.75) this.theme = themes[1 + ((rndWave() * (themes.length - 1)) | 0)];
+      if (rndWave() < Math.min(0.55, 0.12 + this.wave * 0.02)) this.mutator = MUTATORS[(rndWave() * MUTATORS.length) | 0].id;
+      if (sector) this.waveKind = plannedEvent(this.wave, sector) ?? this.waveKind;
     }
     const sp = this.diff.spawn;
     let n = base * sp;
@@ -830,23 +937,51 @@ export class Game {
       this.audio.sfx("wave");
       this.audio.startMusic(1);
     }
+    if (sector && !this.restoringWave) {
+      this.storeCampaign("playing");
+      const slot = this.campaign.sectors[sector]!;
+      if (this.wave === 1 || (this.wave - 1) % CAMPAIGN_INTERVAL === 0) {
+        slot.milestone = slot.resume;
+        if (this.wave > 1) this.toast(`چک‌پوینت موج ${this.wave - 1} ثبت شد`, "#6ee7a0");
+      }
+      this.save(true);
+    }
+  }
+
+  bossDefinition() {
+    if (!this.campaignSector) return bossForWave(this.wave);
+    if (this.wave === CAMPAIGN_WAVES) return finalBoss(this.campaignSector);
+    const offset = this.campaignSector === "city" ? 0 : this.campaignSector === "foundry" ? 3 : 6;
+    return bossForWave(this.wave + offset * 5);
   }
 
   onWaveClear(): void {
+    if (this.state !== "playing") return;
+    const sector = this.campaignSector;
+    if (sector && (this.zombiesLeft !== 0 || this.bossAlive || this.zombies.some(z => z.alive))) return;
     const kgold = this.talentLevel("k_gold") > 0 ? 1.5 : 1;
     let bonus = Math.round((20 + this.wave * 14) * this.coinMul() * kgold);
     const perfect = this.dmgTakenThisWave === 0;
     if (perfect) { bonus = Math.round(bonus * 1.5); this.toast("موج بی‌نقص! پاداش ×۱.۵", "#ffd24d"); }
-    this.wallet.coins += bonus; this.runCoins += bonus;
-    this.track("coins", bonus);
+    if (!sector || !this.campaignReplay) { this.wallet.coins += bonus; this.runCoins += bonus; this.track("coins", bonus); }
     this.score += 100 * this.wave;
     if (this.wave > this.bestWave) this.bestWave = this.wave;
-    this.save();
+    if (sector) {
+      const slot = this.campaign.sectors[sector]!;
+      slot.best = Math.max(slot.best, this.wave);
+      if (this.wave === CAMPAIGN_WAVES) {
+        delete slot.resume; delete slot.milestone;
+        this.go("campaignWon"); this.input.setMenuMode(true); this.save();
+        this.audio.sfx("win"); this.audio.startMusic(0);
+        return;
+      }
+    } else this.save();
     this.audio.sfx("win");
     this.input.setMenuMode(true);
     this.rerolls = 0;
     this.makeOffers();
     this.offerPerks();
+    if (this.campaignSector) this.save();
   }
 
   offerPerks(): void {
@@ -872,6 +1007,7 @@ export class Game {
     if (!this.pay({ coins: this.rerollCost() })) return;
     this.rerolls++;
     this.offerPerks();
+    if (this.campaignSector) this.save();
     this.audio.sfx("ui");
   }
 
@@ -883,6 +1019,7 @@ export class Game {
     this.audio.sfx("perk");
     this.perkChoices = [];
     this.go("shop");
+    if (this.campaignSector) this.save();
   }
 
   makeOffers(): void {
@@ -915,13 +1052,14 @@ export class Game {
     else if (o.kind === "stat") { const u = UPGRADES.find((x) => x.id === o.ref)!; if ((this.upgrades[u.id] ?? 0) < u.max) this.upgrades[u.id] = (this.upgrades[u.id] ?? 0) + 1; }
     else if (o.kind === "shield") this.pendingShield = 20;
     this.audio.sfx("upgrade");
+    if (this.campaignSector) this.save();
   }
   pendingShield = 0;
 
   closeShop(): void {
     if (this.state !== "shop") return;
     this.audio.sfx("ui");
-    if (this.wave % 5 === 0) this.saveCheckpoint();
+    if (!this.campaignSector && this.wave % 5 === 0) this.saveCheckpoint();
     this.go("playing");
     this.input.setMenuMode(false);
     if (this.pendingShield > 0) { this.shieldT = Math.max(this.shieldT, this.pendingShield); this.pendingShield = 0; }
@@ -1007,6 +1145,8 @@ export class Game {
     switch (this.state) {
       case "playing": case "paused": this.togglePause(); break;
       case "talents": if (this.prevState === "paused") { this.audio.sfx("ui"); this.go("paused"); } else { this.audio.sfx("ui"); this.go("title"); } break;
+      case "perk": case "shop": if (this.campaignSector) this.quitToMenu(); break;
+      case "campaign": case "campaignWon":
       case "arsenal": case "select": case "store": case "missions": case "settings":
         this.audio.sfx("ui"); this.go(this.prevState === "paused" && this.state === "settings" ? "paused" : "title"); break;
       case "profileNew": case "profileEdit": this.audio.sfx("ui"); this.go("profile"); break;
@@ -1029,7 +1169,9 @@ export class Game {
 
   quitToMenu(): void {
     this.clearPools();
-    this.save();
+    if (this.campaignSector && (this.state === "paused" || this.state === "playing")) this.loadProfile();
+    else this.save();
+    this.campaignSector = null;
     this.go("title");
     this.audio.startMusic(0);
   }
@@ -1117,7 +1259,7 @@ export class Game {
     this.updateWeapon(dt);
 
     // regen
-    const regen = this.regenRate();
+    const regen = this.regenRate() * (this.campaignSector && this.wave >= 20 ? 0.72 : 1);
     if (regen > 0 && this.hp < this.maxHp) {
       this.regenAcc += regen * dt;
       if (this.regenAcc >= 1) { this.hp = Math.min(this.maxHp, this.hp + Math.floor(this.regenAcc)); this.regenAcc %= 1; }
@@ -1139,6 +1281,16 @@ export class Game {
     if (this.waveKind === "survive") {
       this.surviveT -= dt;
       if (this.surviveT <= 0) this.zombiesLeft = 0;
+    }
+    if (this.campaignSector && this.wave >= 16) {
+      const nearEdge = Math.min(this.px, this.aw - this.px, this.py, this.ah - this.py) < 280;
+      const rx = this.px - this.aw / 2, ry = this.py - this.ah / 2;
+      const tangent = (rx * this.pvy - ry * this.pvx) / Math.max(1, Math.hypot(rx, ry));
+      const dir = Math.sign(tangent);
+      if (nearEdge && Math.abs(tangent) > 85 && (this.perimeterDirection === dir || !this.perimeterDirection)) {
+        this.perimeterPressure = Math.min(7, this.perimeterPressure + dt);
+      } else this.perimeterPressure = Math.max(0, this.perimeterPressure - dt * 2);
+      this.perimeterDirection = dir;
     }
     En.updateSpawning(this, dt);
     En.updateMutator(this, dt);
@@ -1951,18 +2103,18 @@ export class Game {
     }
     z.alive = false;
     if (z === this.bossRef) { this.bossAlive = false; this.bossRef = null; }
-    this.kills++; this.totalKills++;
-    this.track("kills", 1);
+    this.kills++;
+    if (!this.campaignReplay) { this.totalKills++; this.track("kills", 1); }
     // combo
     this.combo++; this.comboT = 2.6; if (this.combo > this.bestCombo) this.bestCombo = this.combo;
     const cm = 1 + Math.min(1, Math.floor(this.combo / 5) * 0.1);
     this.score += Math.round(z.def.score * (z.elite ? 3 : 1) * cm);
-    if (this.combo === 10 || this.combo === 25 || this.combo === 50 || this.combo === 100) {
+    if (!this.campaignReplay && (this.combo === 10 || this.combo === 25 || this.combo === 50 || this.combo === 100)) {
       const bonus = this.combo * 4;
       this.wallet.coins += bonus; this.runCoins += bonus;
       this.addText(this.px, this.py - 70, `کمبو ${this.combo}! +${bonus}`, "#ffd24d", 20);
     }
-    this.grantXp(Math.round((z.def.score / 8 + 1) * (z.elite ? 3 : 1) * this.xpMul()));
+    if (!this.campaignReplay) this.grantXp(Math.round((z.def.score / 8 + 1) * (z.elite ? 3 : 1) * this.xpMul()));
     if (this.perks.has("vampire")) { this.killStreakHeal++; if (this.killStreakHeal >= 4) { this.killStreakHeal = 0; this.healPlayer(1); } }
     if (this.perks.has("adrenaline")) { this.adrenT = 1.5; this.adrenStacks = Math.min(5, this.adrenStacks + 1); }
     if (z.elite) { this.runElites++; this.track("elite", 1); }
@@ -1989,13 +2141,13 @@ export class Game {
     if (z.affix === "toxic") this.addZone(z.x, z.y, 70, 18, 4, false, "#b6ff4d", "poison");
     if (z.boss) {
       this.dropBossLoot(z);
-      this.bossesKilled++; this.runBosses++;
-      this.track("boss", 1);
+      this.runBosses++;
+      if (!this.campaignReplay) { this.bossesKilled++; this.track("boss", 1); }
       this.shake(12);
       this.vibrate(250);
       this.audio.startMusic(1);
       this.addText(z.x, z.y - 60, "باس شکست خورد!", z.boss.colors.glow, 24);
-      for (const o of this.zombies) if (o.alive && o !== z) { o.alive = false; for (let i = 0; i < 5; i++) this.spawnParticle(o.x, o.y, o.def.colors.skin, 3, 140, 0.4); }
+      for (const o of this.zombies) if (this.wave !== CAMPAIGN_WAVES || !this.campaignSector) if (o.alive && o !== z) { o.alive = false; for (let i = 0; i < 5; i++) this.spawnParticle(o.x, o.y, o.def.colors.skin, 3, 140, 0.4); }
       for (const b of this.ebullets) b.alive = false;
       for (const t of this.teles) t.alive = false;
       for (const m of this.mines) if (!m.friendly) m.alive = false;
@@ -2084,6 +2236,7 @@ export class Game {
   }
 
   private collectPickup(p: Pickup): void {
+    if (this.campaignReplay && ["coin", "gem", "xp"].includes(p.kind)) return;
     switch (p.kind) {
       case "coin": {
         this.wallet.coins += p.value; this.runCoins += p.value; this.score += 2;
@@ -2153,6 +2306,7 @@ export class Game {
     this.healsThisWave++;
     this.hp = Math.min(this.maxHp, this.hp + this.maxHp * 0.3);
     this.audio.sfx("heal");
+    if (this.campaignSector) this.save();
     return true;
   }
 
@@ -2182,6 +2336,7 @@ export class Game {
       this.powerDmgT = 20; this.reveal = { title: "آسیب ×۱.۵ — ۲۰ ثانیه", sub: "صندوق شانسی", color: "#ff6b6b", icon: "💥", t: 2 };
     }
     this.audio.sfx("crate");
+    if (this.campaignSector) this.save();
   }
 
   // ================================================================ damage to player
@@ -2194,7 +2349,7 @@ export class Game {
       if (this.shieldT > 0) { this.audio.sfx("ui"); this.iframes = 0.4; return; }
     } else if (this.shieldT > 0 || this.lastStandT > 0) return;
     const scaled = raw ? dmg : dmg * this.scale.dmgMul * this.diff.dmg;
-    const final = scaled * (1 - this.armor());
+    const final = scaled * (1 - this.armor()) * (this.campaignSector && this.campaignRole === "guard" ? 0.92 : 1);
     this.hp -= final;
     this.sinceHurt = 0;
     this.dmgTakenThisWave += final;
@@ -2235,6 +2390,22 @@ export class Game {
   }
 
   private gameOver(): void {
+    if (this.campaignSector) {
+      const id = this.campaignSector, sector = this.campaign.sectors[id];
+      const latest = sector?.resume;
+      const fallback = sector?.milestone;
+      this.loadProfile(); // discard uncommitted in-wave resources
+      this.campaignSector = id; this.campaign.last = id;
+      const slot = this.campaign.sectors[id];
+      if (slot && fallback && latest) {
+        slot.resume = {...latest, wave: fallback.wave, phase: "playing", hp: Math.max(fallback.hp, latest.maxHp * 0.55),
+          x: fallback.x, y: fallback.y};
+        slot.resume.hp = Math.min(slot.resume.hp, slot.resume.maxHp);
+      }
+      this.go("gameover"); this.input.setMenuMode(true); this.save();
+      this.audio.sfx("lose"); this.audio.startMusic(0); this.vibrate(300);
+      return;
+    }
     this.go("gameover");
     this.input.setMenuMode(true);
     if (this.score > this.highScore) this.highScore = this.score;

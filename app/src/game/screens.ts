@@ -9,10 +9,11 @@ import {
   DAILY_REWARDS, ACHIEVEMENTS, PERKS, RARITY_META, WEAPON_MAX_LEVEL, weaponLevelMul, weaponUpgradeCost, upgradeCost, xpNeed,
   type Price, type CharacterDef,
 } from "./data";
+import { CAMPAIGN_MAPS, CAMPAIGN_WAVES, ROLES, isUnlocked, sectorDef } from "./campaign";
 import { PROFILE_COLORS } from "./profiles";
 import { drawHumanoid, drawGunIcon } from "./sprites";
 
-const MENU_STATES = new Set(["profile", "profileNew", "profileEdit", "title", "select", "arsenal", "talents", "store", "missions", "settings"]);
+const MENU_STATES = new Set(["campaign", "campaignWon", "profile", "profileNew", "profileEdit", "title", "select", "arsenal", "talents", "store", "missions", "settings"]);
 
 export function renderScreens(ui: Ui, g: Game): void {
   const c = ui.ctx;
@@ -23,6 +24,7 @@ export function renderScreens(ui: Ui, g: Game): void {
     case "profile": screenProfile(ui, g); break;
     case "profileNew": case "profileEdit": screenProfileEdit(ui, g); break;
     case "title": screenTitle(ui, g); break;
+    case "campaign": case "campaignWon": screenCampaign(ui, g); break;
     case "select": screenSelect(ui, g); break;
     case "arsenal": screenArsenal(ui, g); break;
     case "talents": screenTalents(ui, g); break;
@@ -207,8 +209,16 @@ function screenTitle(ui: Ui, g: Game): void {
   const bw = Math.min(380, VW - 36), bx = VW / 2 - bw / 2;
   ui.beginScroll(top, bottom);
   let y = top + 4;
-  ui.button(bx, y, bw, 52, "▶  شروع بازی", () => { g.audio.sfx("ui"); g.go("select"); }, { size: 20 });
-  y += 62;
+  const last = g.campaignResume;
+  if (last) {
+    ui.button(bx, y, bw, 46, "ادامهٔ کمپین", () => g.continueCampaign(),
+      { color: "#6ee7a0", sub: `${sectorDef(g.campaign.last).name} · موج ${last.wave} از ۱۰۰`, size: 16 });
+    y += 52;
+  }
+  const hwMode = (bw - 8) / 2;
+  ui.button(bx + hwMode + 8, y, hwMode, 43, "کمپین آخرین مدار", () => { g.campaignChoice = g.campaign.last; g.go("campaign"); }, { color: "#7de3ff", size: 15 });
+  ui.button(bx, y, hwMode, 43, "بقای آزاد", () => { g.audio.sfx("ui"); g.go("select"); }, { size: 15 });
+  y += 51;
   const cp = g.checkpoint;
   if (cp && cp.retries > 0) {
     ui.button(bx, y, bw, 50, `⟳ ادامه از چک‌پوینت`, () => g.continueFromCheckpoint(), { color: "#ffb02e", sub: `موج ${cp.wave + 1} · ${cp.retries} تلاش باقی‌مانده`, size: 16 });
@@ -231,6 +241,48 @@ function screenTitle(ui: Ui, g: Game): void {
   ui.text(`بهترین موج ${g.bestWave}   ·   رکورد ${g.highScore.toLocaleString("en-US")}   ·   کشتار ${g.totalKills.toLocaleString("en-US")}`, VW / 2, y + 8, { size: 12, color: "#7a8799", align: "center", bold: false, maxW: VW - 20 });
   y += 22;
   ui.endScroll(y);
+}
+
+function screenCampaign(ui: Ui, g: Game): void {
+  const won = g.state === "campaignWon";
+  const top = header(ui, g, won ? "پاک‌سازی موج ۱۰۰" : "کمپین آخرین مدار", () => { g.campaignSector = null; g.go("title"); });
+  const { x, w } = contentBox(ui);
+  ui.beginScroll(top, ui.VH - ui.safe.b - 4);
+  let y = top + 8;
+  if (won) {
+    const done = g.campaign.sectors.lab?.best === CAMPAIGN_WAVES;
+    ui.text(done ? "شبکهٔ شهر دوباره روشن شد. کمپین کامل شد." : "باس شکست خورد؛ نقشهٔ بعد باز شد.", ui.VW / 2, y + 16,
+      { align: "center", size: 16, color: "#6ee7a0", maxW: w });
+    y += 41;
+  }
+  const selected = sectorDef(g.campaignChoice);
+  for (const [i, map] of CAMPAIGN_MAPS.entries()) {
+    const data = g.campaign.sectors[map.id];
+    const open = isUnlocked(g.campaign, map.id);
+    const detail = open ? data?.resume ? `ادامه از موج ${data.resume.wave} · پاک‌سازی ${data.best}/۱۰۰` :
+      `پاک‌سازی ${data?.best ?? 0}/۱۰۰` : `قفل: موج ۱۰۰ِ ${CAMPAIGN_MAPS[i - 1].name} را تمام کن`;
+    ui.button(x, y, w, 44, map.name, () => {
+      if (!open) { g.toast(detail, "#ffb02e"); return; }
+      g.campaignChoice = map.id;
+    }, { color: open ? map.id === selected.id ? "#7de3ff" : "#6ee7a0" : "#566475", sub: detail, size: 15 });
+    y += 51;
+  }
+  ui.text(selected.radio, ui.VW / 2, y + 11, { size: 12, color: "#a9bbcc", align: "center", maxW: w - 10 });
+  y += 26;
+  const run = g.campaign.sectors[selected.id]?.resume;
+  if (run) {
+    ui.button(x, y, w, 44, `ادامه از موج ${run.wave}`, () => g.continueCampaign(selected.id),
+      { color: "#6ee7a0", sub: ROLES.find(r => r.id === run.role)?.name, size: 16 });
+    y += 51;
+  } else {
+    ui.text("نقش را برای این نقشه انتخاب کن", ui.VW / 2, y + 11, { size: 13, align: "center" });
+    y += 26;
+    for (const role of ROLES) {
+      ui.button(x, y, w, 44, role.name, () => g.startCampaign(selected.id, role.id), { color: "#7de3ff", sub: role.detail, size: 15 });
+      y += 51;
+    }
+  }
+  ui.endScroll(y + 8);
 }
 
 // ================================================================ select (character + difficulty + weapon + boosters)
@@ -567,6 +619,9 @@ function screenPerk(ui: Ui, g: Game): void {
   const bw = Math.min(290, (VW - 30) / 2);
   ui.button(VW / 2 - bw - 6, VH - safe.b - 48, bw, 42, `🎲 بازآوری — ${g.rerollCost()} 🪙`, () => g.rerollPerks(), { color: "#3ec6ff", size: 13, enabled: g.wallet.coins >= g.rerollCost() });
   ui.button(VW / 2 + 6, VH - safe.b - 48, bw, 42, "رد کردن (+۱۵۰ 🪙)", () => { g.wallet.coins += 150; g.perkChoices = []; g.go("shop"); g.audio.sfx("coin"); }, { color: "#3b4658", textColor: "#fff", size: 13 });
+  if (g.campaignSector) ui.button(ui.safe.l + 6, ui.safe.t + 4, 82, 28, "ذخیره/خروج",
+    () => g.quitToMenu(), { color: "#3b4658", textColor: "#fff", size: 11 });
+
 }
 
 // ================================================================ in-run shop
@@ -630,6 +685,9 @@ function screenShop(ui: Ui, g: Game): void {
   ui.endScroll(y);
   ui.footer(58);
   ui.button(ui.VW / 2 - Math.min(300, ui.VW / 2 - 14), ui.VH - ui.safe.b - 52, Math.min(600, ui.VW - 28), 46, `▶ شروع موج ${g.wave + 1}${(g.wave + 1) % 5 === 0 ? "  (باس!)" : ""}`, () => g.closeShop(), { size: 17, color: (g.wave + 1) % 5 === 0 ? "#ff4d6d" : "#35e0b0" });
+  if (g.campaignSector) ui.button(ui.safe.l + 6, ui.safe.t + 4, 82, 28, "ذخیره/خروج",
+    () => g.quitToMenu(), { color: "#3b4658", textColor: "#fff", size: 11 });
+
 }
 
 // ================================================================ pause / gameover
@@ -645,9 +703,9 @@ function screenPaused(ui: Ui, g: Game): void {
   const bh = ph < 360 ? 36 : 44, gap = 8;
   const bx = px + 18, bw = pw - 36;
   ui.button(bx, y, bw, bh, "▶ ادامه", () => g.togglePause(), { size: 16 }); y += bh + gap;
-  ui.button(bx, y, bw, bh, "تلنت‌ها", () => { g.prevState = "paused"; g.go("talents"); }, { color: "#b46bff", size: 14 }); y += bh + gap;
+  if (!g.campaignSector) { ui.button(bx, y, bw, bh, "تلنت‌ها", () => { g.prevState = "paused"; g.go("talents"); }, { color: "#b46bff", size: 14 }); y += bh + gap; }
   ui.button(bx, y, bw, bh, "تنظیمات", () => { g.prevState = "paused"; g.go("settings"); }, { color: "#3b4658", textColor: "#fff", size: 14 }); y += bh + gap;
-  ui.button(bx, y, bw, bh, "خروج به منو", () => g.quitToMenu(), { color: "#5a2a30", textColor: "#fff", size: 14, sub: g.checkpoint ? "از چک‌پوینت می‌توانی ادامه دهی" : undefined }); y += bh + gap;
+  ui.button(bx, y, bw, bh, "خروج به منو", () => g.quitToMenu(), { color: "#5a2a30", textColor: "#fff", size: 14, sub: g.campaignSector ? "ادامه از ابتدای همین موج" : g.checkpoint ? "از چک‌پوینت می‌توانی ادامه دهی" : undefined }); y += bh + gap;
 }
 
 function screenGameover(ui: Ui, g: Game): void {
@@ -670,6 +728,14 @@ function screenGameover(ui: Ui, g: Game): void {
   let y = py + 62 + (cols === 2 ? Math.ceil(rows.length / 2) * 22 : rows.length * 24) + 8;
   if (g.score >= g.highScore && g.score > 0) { ui.text("🏆 رکورد جدید!", VW / 2, y + 6, { size: 15, color: "#ffd24d", align: "center" }); y += 22; }
   const bx = px + 18, bw = pw - 36, bh = ph < 380 ? 36 : 44;
+  if (g.campaignSector) {
+    const slot = g.campaign.sectors[g.campaignSector];
+    const run = slot?.resume;
+    if (run) { ui.button(bx, y, bw, bh, `تلاش از موج ${run.wave}`, () => g.continueCampaign(),
+      { color: "#ffb02e", sub: "بازگشت به آخرین چک‌پوینت", size: 15 }); y += bh + 8; }
+    ui.button(bx, y, bw, bh, "بازگشت به منو", () => { g.campaignSector = null; g.go("title"); }, { size: 15 });
+    return;
+  }
   const cp = g.checkpoint;
   if (cp && cp.retries > 0) { ui.button(bx, y, bw, bh, `⟳ ادامه از چک‌پوینت (موج ${cp.wave + 1})`, () => g.continueFromCheckpoint(), { color: "#ffb02e", sub: `${cp.retries} تلاش باقی‌مانده`, size: 15 }); y += bh + 8; }
   else if (g.wave >= 5) { ui.text("چک‌پوینت: با شکست باس هر ۵ موج ذخیره می‌شود", VW / 2, y + 8, { size: 11, color: "#7a8799", align: "center", bold: false, maxW: pw - 20 }); y += 22; }

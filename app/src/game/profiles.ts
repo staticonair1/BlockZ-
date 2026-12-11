@@ -5,6 +5,7 @@
  * to defaults instead of throwing.
  */
 
+import type { CampaignSave } from "./campaign";
 import { storage } from "./storage";
 import { LEGACY_CHARS, type MissionType } from "./data";
 
@@ -57,6 +58,7 @@ export interface ProfileSave {
   daily: { lastClaim: string; streak: number };
   achClaimed: string[];
   checkpoint: Checkpoint | null;
+  campaign?: CampaignSave;
 }
 
 export interface Settings {

@@ -1,0 +1,3 @@
+# BlockZ II Last Circuit – Android test
+From the repository root, install the locked npm dependencies in `app/`. Run `bash android/build-apk.sh /absolute/path/game.apk` using JDK 17+, Android platform 36 and build-tools 36.0.0, with `JAVA_HOME` and `ANDROID_SDK_ROOT` pointing to those installations. Supply a persistent, private test key with `BLOCKZ_DEBUG_KEYSTORE` if updating an existing test install. Never commit signing keys.
+Package: `com.blockz.arena.extended.circuit`. Android 11+, sensor landscape, offline, no network permission. This installs separately from the original Extended app and does not migrate browser, Blackout or Extended saves.

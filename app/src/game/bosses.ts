@@ -59,7 +59,20 @@ export function updateBoss(g: Game, z: Zombie, dt: number, dist: number, nx: num
   // idle movement
   const pref = RANGED.has(b.id) ? 340 : 190;
   const spd = z.speed * speedMul;
-  if (dist > pref + 50) { z.x += nx * spd * dt; z.y += ny * spd * dt; }
+  if (dist > pref + 50) {
+    // When the direct lane intersects a wall, try an open tangent before pushing into it.
+    const look = Math.max(64, b.radius * 1.65);
+    const blocked = (a: number) => {
+      const x = z.x + Math.cos(a) * look, y = z.y + Math.sin(a) * look;
+      return x < 36 || y < 36 || x > g.aw - 36 || y > g.ah - 36 ||
+        g.obstacles.some(o => x >= o.x - b.radius && x <= o.x + o.w + b.radius &&
+          y >= o.y - b.radius && y <= o.y + o.h + b.radius);
+    };
+    let a = toP;
+    if (blocked(a)) a = [a + z.strafe * 0.95, a - z.strafe * 0.95, a + z.strafe * 1.7, a - z.strafe * 1.7]
+      .find(candidate => !blocked(candidate)) ?? a;
+    z.x += Math.cos(a) * spd * dt; z.y += Math.sin(a) * spd * dt;
+  }
   else if (dist < pref - 70) { z.x -= nx * spd * 0.7 * dt; z.y -= ny * spd * 0.7 * dt; }
   else { z.x += Math.cos(toP + z.strafe * 1.5708) * spd * 0.5 * dt; z.y += Math.sin(toP + z.strafe * 1.5708) * spd * 0.5 * dt; }
   z.nextT -= dt;
@@ -68,8 +81,8 @@ export function updateBoss(g: Game, z: Zombie, dt: number, dist: number, nx: num
 
 function pickAttack(g: Game, z: Zombie, toP: number): void {
   const pool = z.boss!.attacks[z.bphase - 1];
-  let a = pool[(Math.random() * pool.length) | 0];
-  if (pool.length > 1 && a === z.lastAtk) a = pool[(Math.random() * pool.length) | 0];
+  let a = pool[(g.waveRandom() * pool.length) | 0];
+  if (pool.length > 1 && a === z.lastAtk) a = pool[(g.waveRandom() * pool.length) | 0];
   if (pool.length > 1 && a === z.lastAtk) a = pool[(pool.indexOf(a) + 1) % pool.length];
   if (a === "summon") {
     let alive = 0; for (const o of g.zombies) if (o.alive) alive++;

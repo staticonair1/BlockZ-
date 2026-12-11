@@ -49,7 +49,7 @@ export function renderHud(ui: Ui, g: Game): void {
   const bx = VW / 2 - bw / 2, by = safe.t;
   ui.panel(bx, by, bw, 40, { fill: "#0b1119", alpha: 0.85, r: 12, border: WAVE_KIND_META[g.waveKind].color });
   const kindLbl = WAVE_KIND_META[g.waveKind].faName;
-  ui.text(`موج ${g.wave}${kindLbl ? " · " + kindLbl : ""}`, VW / 2, by + 14, { size: narrow ? 13 : 15, color: "#fff", align: "center", maxW: bw - 10 });
+  ui.text(`موج ${g.wave}${g.campaignSector ? "/۱۰۰" : ""}${kindLbl ? " · " + kindLbl : ""}`, VW / 2, by + 14, { size: narrow ? 13 : 15, color: "#fff", align: "center", maxW: bw - 10 });
   const left_ = g.waveKind === "survive" ? `⏱ ${Math.max(0, Math.ceil(g.surviveT))}ث` : `باقی: ${aliveCount(g) + Math.max(0, g.zombiesLeft < 9000 ? g.zombiesLeft : 0)}`;
   ui.text(left_, VW / 2, by + 30, { size: 11, color: "#9fe9ff", align: "center", bold: false });
   if (g.mutator) {

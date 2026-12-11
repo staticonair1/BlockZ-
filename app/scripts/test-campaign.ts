@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import { createCanvas } from "@napi-rs/canvas";
+const kv = new Map<string,string>();
+Object.assign(globalThis, {
+  window: {innerWidth:844, innerHeight:390, devicePixelRatio:1},
+  document: {createElement:()=>createCanvas(10,10)},
+  localStorage: {getItem:(k:string)=>kv.get(k)??null,setItem:(k:string,v:string)=>kv.set(k,v),removeItem:(k:string)=>kv.delete(k)},
+});
+const {setCanvasFactory}=await import("../src/game/canvasUtil");
+setCanvasFactory((w,h)=>createCanvas(w,h) as any);
+const {Game}=await import("../src/game/game");
+const {isUnlocked,finalBoss,CAMPAIGN_MAPS,normalizeCampaign}=await import("../src/game/campaign");
+const make=()=>new Game({setMenuMode(){}} as any, new Proxy({}, {get:()=>()=>{}}) as any);
+const clear=(g:InstanceType<typeof Game>)=>{
+  g.zombiesLeft=0;g.bossAlive=false;g.bossRef=null;
+  for(const z of g.zombies)z.alive=false;
+  g.onWaveClear();
+};
+const next=(g:InstanceType<typeof Game>)=>{
+  if(g.state==="perk")g.pickPerk(g.perkChoices[0]);
+  assert.equal(g.state,"shop");g.closeShop();
+};
+let g=make();
+const p=g.profiles.create("QA");g.loadProfile();
+assert.equal(isUnlocked(g.campaign,"foundry"),false);
+g.startCampaign("foundry","tech");assert.equal(g.campaignSector,null);
+g.startCampaign("city","guard");assert.equal(g.wave,1);
+for(let i=1;i<=13;i++){assert.equal(g.wave,i);clear(g);next(g)}
+assert.equal(g.wave,14);
+assert.equal(g.campaign.sectors.city!.milestone!.wave,11);
+const seed=g.runSeed, coins=g.wallet.coins;
+g.wallet.coins+=100;g.save(); // uncommitted interrupted wave
+g=make();g.continueCampaign();
+assert.equal(g.wave,14);assert.equal(g.runSeed,seed);assert.equal(g.wallet.coins,coins);
+assert.equal(g.campaignRole,"guard");
+clear(g);const offer=JSON.stringify(g.offers), perks=g.perkChoices.map(x=>x.id), paid=g.wallet.coins;
+g.onWaveClear();assert.equal(g.wallet.coins,paid);
+g=make();g.continueCampaign();
+assert.equal(g.wave,14);assert.equal(JSON.stringify(g.offers),offer);assert.deepEqual(g.perkChoices.map(x=>x.id),perks);
+next(g);assert.equal(g.wave,15);
+g.hp=0;(g as any).gameOver();g=make();g.continueCampaign();assert.equal(g.wave,11);
+const wallet=g.wallet.coins;clear(g);assert.equal(g.wallet.coins,wallet);next(g);
+console.log("PASS same-wave cold resume, exact perk/shop offers, save milestones and death payout guard");
+for (const [i,map] of CAMPAIGN_MAPS.entries()){
+  if(i)g.startCampaign(map.id,i===1?"tech":"scout");
+  else { g.wave=0;g.nextWave(); }
+  for(let n=1;n<100;n++){assert.equal(g.wave,n);clear(g);next(g)}
+  assert.equal(g.wave,100);
+  assert.equal(g.bossRef?.boss?.id,finalBoss(map.id).id);
+  if(i<2)assert.equal(isUnlocked(g.campaign,CAMPAIGN_MAPS[i+1].id),false);
+  g.onWaveClear();assert.equal(g.state,"playing"); // cannot unlock while boss/spawns remain
+  clear(g);assert.equal(g.state,"campaignWon");assert.equal(g.campaign.sectors[map.id]!.best,100);
+  if(i<2)assert.ok(isUnlocked(g.campaign,CAMPAIGN_MAPS[i+1].id));
+}
+assert.equal(new Set(CAMPAIGN_MAPS.map(x=>finalBoss(x.id).id)).size,3);
+g=make();assert.equal(g.campaign.sectors.lab?.best,100);
+g.profiles.create("QA second");g.loadProfile();assert.equal(isUnlocked(g.campaign,"foundry"),false);
+g.profiles.switchTo(p.id);g.loadProfile();assert.equal(g.campaign.sectors.lab?.best,100);
+g.startRun();assert.equal(g.campaignSector,null);assert.equal(g.wave,1);
+assert.deepEqual(normalizeCampaign({version:1,last:"lab",sectors:{lab:{best:NaN,resume:{} as any}}}).sectors.lab,{best:0,resume:undefined,milestone:undefined});
+console.log("PASS 300 fixture waves, three distinct final bosses, unlock order, profile isolation, legacy survival");
