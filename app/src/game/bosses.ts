@@ -6,7 +6,7 @@ import type { Game } from "./game";
 import type { Zombie } from "./types";
 import type { BossAttack } from "./data";
 import { spawnMinion } from "./enemies";
-import { rr } from "./util";
+import { circuitAttacks, forgetBossCircuit, tickBossCircuit } from "./bossCircuit";
 
 const TIMING: Record<BossAttack, { wind: number; exec: number; rec: number }> = {
   burst: { wind: 0.6, exec: 0.35, rec: 0.7 }, spiral: { wind: 0.5, exec: 2.6, rec: 0.8 }, volley: { wind: 0.5, exec: 0.9, rec: 0.6 },
@@ -17,9 +17,12 @@ const TIMING: Record<BossAttack, { wind: number; exec: number; rec: number }> = 
   vortex: { wind: 0.8, exec: 2.2, rec: 0.9 }, spikes: { wind: 0.8, exec: 0.1, rec: 1.0 }, fireTrail: { wind: 0.5, exec: 2.2, rec: 0.8 },
 };
 
+const rr = (g: Game, min: number, max: number) => min + g.waveRandom() * (max-min);
+
 const RANGED = new Set(["titan", "phantom", "venom", "necro", "warden", "hive"]);
 
 export function initBoss(z: Zombie): void {
+  forgetBossCircuit(z);
   z.bphase = 1; z.atk = null; z.atkStage = 0; z.atkT = 0; z.nextT = 2.6; z.phaseT = 0; z.lastAtk = null; z.auxT = 0; z.atkN = 0; z.alpha = 1;
 }
 
@@ -27,7 +30,7 @@ function enterPhase(g: Game, z: Zombie, ph: number): void {
   z.bphase = ph;
   z.phaseT = 1.4;
   z.atk = null; z.shieldUp = false; z.nextT = 1.6;
-  g.shake(11); g.audio.sfx("boss"); g.vibrate(120);
+  g.shake(11); g.audio.sfx("boss_phase"); g.vibrate(120);
   g.warnText = ph === 2 ? "فاز ۲ — خشمگین‌تر!" : "فاز ۳ — جنون!"; g.warnT = 2.4;
   for (const b of g.ebullets) b.alive = false;
   for (let i = 0; i < 30; i++) { const a = (i / 30) * Math.PI * 2; g.spawnParticleV(z.x, z.y - 20, Math.cos(a) * 320, Math.sin(a) * 320, z.boss!.colors.glow, 4, 0.7); }
@@ -39,7 +42,7 @@ function enterPhase(g: Game, z: Zombie, ph: number): void {
   if (d < 300) { g.pvx += dx / d * 500; g.pvy += dy / d * 500; g.dashT = Math.max(g.dashT, 0.2); }
   if (ph === 3) z.speed *= 1.2;
   const n = ph === 2 ? 3 : 5;
-  for (let i = 0; i < n; i++) spawnMinion(g, z.boss!.minion, z.x + rr(-100, 100), z.y + rr(-100, 100), 0.8);
+  for (let i = 0; i < n; i++) spawnMinion(g, z.boss!.minion, z.x + rr(g, -100, 100), z.y + rr(g, -100, 100), 0.8);
 }
 
 export function updateBoss(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: number): void {
@@ -48,6 +51,7 @@ export function updateBoss(g: Game, z: Zombie, dt: number, dist: number, nx: num
   const ph = frac > 0.6 ? 1 : frac > 0.3 ? 2 : 3;
   if (ph > z.bphase) enterPhase(g, z, ph);
   z.alpha = 1;
+  tickBossCircuit(g,z,dt);
   if (z.phaseT > 0) { z.phaseT -= dt; return; }
   const toP = Math.atan2(ny, nx);
   const speedMul = (ph === 3 ? 1.25 : ph === 2 ? 1.1 : 1) * g.diff.spawn * 0.9 + 0.1;
@@ -80,7 +84,7 @@ export function updateBoss(g: Game, z: Zombie, dt: number, dist: number, nx: num
 }
 
 function pickAttack(g: Game, z: Zombie, toP: number): void {
-  const pool = z.boss!.attacks[z.bphase - 1];
+  const pool = circuitAttacks(z, z.boss!.attacks[z.bphase - 1]);
   let a = pool[(g.waveRandom() * pool.length) | 0];
   if (pool.length > 1 && a === z.lastAtk) a = pool[(g.waveRandom() * pool.length) | 0];
   if (pool.length > 1 && a === z.lastAtk) a = pool[(pool.indexOf(a) + 1) % pool.length];
@@ -113,7 +117,7 @@ function startAttack(g: Game, z: Zombie, a: BossAttack, toP: number): void {
       break;
     }
     case "blink": {
-      const ang = Math.random() * Math.PI * 2;
+      const ang = g.waveRandom() * Math.PI * 2;
       z.tx = Math.max(100, Math.min(g.aw - 100, g.px + Math.cos(ang) * 230));
       z.ty = Math.max(100, Math.min(g.ah - 100, g.py + Math.sin(ang) * 230));
       break;
@@ -151,7 +155,7 @@ function runAttack(g: Game, z: Zombie, dt: number, dist: number, toP: number): v
     tickExec(g, z, a, dt, dist, toP);
     if (z.atkT <= 0) {
       z.atkStage = 2; z.atkT = T.rec; z.atkDur = T.rec;
-      if (a === "shield") { z.shieldUp = false; g.addText(z.x, z.y - 60, "سپر شکست!", "#7de3ff", 20); g.audio.sfx("empty"); }
+      if (a === "shield" && z.shieldUp) { z.shieldUp = false; g.addText(z.x, z.y - 60, "سپر شکست!", "#7de3ff", 20); g.audio.sfx("empty"); }
     }
     return;
   }
@@ -159,9 +163,9 @@ function runAttack(g: Game, z: Zombie, dt: number, dist: number, toP: number): v
   // ---- recover
   if (a === "charge" && z.atkN === 0 && ph >= 3 && z.atkT > T.rec - 0.05) { /* fallthrough: decide chain below */ }
   if (z.atkT <= 0) {
-    const chain = a === "charge" && ph >= 3 && z.atkN === 0 && Math.random() < 0.6;
+    const chain = a === "charge" && ph >= 3 && z.atkN === 0 && g.waveRandom() < 0.6;
     z.atk = null;
-    z.nextT = (ph === 1 ? 1.5 : ph === 2 ? 1.1 : 0.75) * rr(0.8, 1.2) / (0.6 + g.diff.spawn * 0.4);
+    z.nextT = (ph === 1 ? 1.5 : ph === 2 ? 1.1 : 0.75) * rr(g, 0.8, 1.2) / (0.6 + g.diff.spawn * 0.4);
     if (chain) { startAttack(g, z, "charge", Math.atan2(g.py - z.y, g.px - z.x)); z.atkN = 1; z.atkT = 0.5; }
   }
 }
@@ -180,28 +184,34 @@ function onExec(g: Game, z: Zombie, a: BossAttack, toP: number): void {
   const col = b.colors.glow;
   switch (a) {
     case "burst": {
-      ring(g, z, 12 + ph * 4, 220 + ph * 20, dmg * 0.5, Math.random() * 6.28, col);
-      if (ph >= 2) ring(g, z, 12 + ph * 4, 160, dmg * 0.5, Math.random() * 6.28, col);
+      ring(g, z, 12 + ph * 4, 220 + ph * 20, dmg * 0.5, g.waveRandom() * 6.28, col);
+      if (ph >= 2) ring(g, z, 12 + ph * 4, 160, dmg * 0.5, g.waveRandom() * 6.28, col);
       g.audio.sfx("shoot_plasma"); g.shake(4); break;
     }
-    case "spiral": z.angle = Math.random() * 6.28; break;
+    case "spiral": z.angle = g.waveRandom() * 6.28; break;
     case "volley": fan(g, z, 4 + ph * 2, 0.2 + ph * 0.04, 330, dmg * 0.55, col, z.angle, ph >= 3 ? 1.1 : 0); break;
     case "charge": z.vx = Math.cos(z.angle) * 760; z.vy = Math.sin(z.angle) * 760; z.hitFlag = 0; g.audio.sfx("dash"); break;
     case "leapslam": z.vx = z.x; z.vy = z.y; g.audio.sfx("dash"); break;
     case "beam": g.audio.sfx("beam"); break;
-    case "sweep": z.auxT = Math.random() < 0.5 ? -1 : 1; g.audio.sfx("beam"); break;
+    case "sweep": z.auxT = g.waveRandom() < 0.5 ? -1 : 1; g.audio.sfx("beam"); break;
     case "venom": {
       const n = 1 + ph * 2;
-      for (let i = 0; i < n; i++) g.fireArcPoison(z.x, z.y, g.px + (i ? rr(-170, 170) : 0), g.py + (i ? rr(-170, 170) : 0), 10);
+      for (let i = 0; i < n; i++) g.fireArcPoison(z.x, z.y, g.px + (i ? rr(g, -170, 170) : 0), g.py + (i ? rr(g, -170, 170) : 0), 10);
       break;
     }
     case "summon": {
       const n = ph === 1 ? 3 : ph === 2 ? 4 : 6;
-      for (let i = 0; i < n; i++) spawnMinion(g, b.minion, z.x + rr(-120, 120), z.y + rr(-120, 120), 0.8);
+      for (let i = 0; i < n; i++) spawnMinion(g, b.minion, z.x + rr(g, -120, 120), z.y + rr(g, -120, 120), 0.8);
       for (let i = 0; i < 14; i++) g.spawnParticle(z.x, z.y, col, 3, 160, 0.6);
       g.addText(z.x, z.y - 50, "احضار!", col); break;
     }
-    case "shield": z.shieldUp = true; z.auxT = 1.2; g.addText(z.x, z.y - 60, "سپر فعال!", "#7de3ff", 20); break;
+    case "shield": {
+      // The City shield stays directional even during this pattern. Its power
+      // comes only from the actual relays, not the generic invulnerability flag.
+      z.shieldUp = b.id !== "circuit-ghost"; z.auxT = 1.2;
+      if (z.shieldUp) g.addText(z.x, z.y - 60, "سپر فعال!", "#7de3ff", 20);
+      break;
+    }
     case "blink": {
       for (let i = 0; i < 16; i++) g.spawnParticle(z.x, z.y - 14, col, 3, 200, 0.5);
       z.x = z.tx; z.y = z.ty;
@@ -213,7 +223,7 @@ function onExec(g: Game, z: Zombie, a: BossAttack, toP: number): void {
     case "mines": {
       const n = 3 + ph * 2;
       for (let i = 0; i < n; i++) {
-        const a2 = Math.random() * 6.28, d = rr(90, 280);
+        const a2 = g.waveRandom() * 6.28, d = rr(g, 90, 280);
         g.placeMine(Math.max(60, Math.min(g.aw - 60, g.px + Math.cos(a2) * d)), Math.max(60, Math.min(g.ah - 60, g.py + Math.sin(a2) * d)), 95, dmg * 0.9, false, b.id === "venom");
       }
       break;
@@ -237,7 +247,7 @@ function wall(g: Game, z: Zombie): void {
   const b = z.boss!;
   const a0 = Math.atan2(g.py - z.y, g.px - z.x);
   const px = -Math.sin(a0), py = Math.cos(a0);
-  const gap = rr(-380, 380);
+  const gap = rr(g, -380, 380);
   for (let s = -560; s <= 560; s += 42) {
     if (Math.abs(s - gap) < 78) continue;
     const x = z.x + px * s, y = z.y + py * s;
@@ -315,7 +325,7 @@ function tickExec(g: Game, z: Zombie, a: BossAttack, dt: number, dist: number, t
       if (z.auxT <= 0 && z.atkN < total) {
         z.auxT = z.atkDur / total;
         const first = z.atkN < 2;
-        g.tele("circle", first ? g.px : g.px + rr(-220, 220), first ? g.py : g.py + rr(-180, 180), 72, 1.0, "meteor", dmg * 0.9, col);
+        g.tele("circle", first ? g.px : g.px + rr(g, -220, 220), first ? g.py : g.py + rr(g, -180, 180), 72, 1.0, "meteor", dmg * 0.9, col);
         z.atkN++;
       }
       break;
@@ -330,7 +340,7 @@ function tickExec(g: Game, z: Zombie, a: BossAttack, dt: number, dist: number, t
       if (z.auxT <= 0) {
         z.auxT = ph === 1 ? 2.4 : 1.8;
         let alive = 0; for (const o of g.zombies) if (o.alive) alive++;
-        if (alive < 60) spawnMinion(g, b.minion, z.x + rr(-110, 110), z.y + rr(-110, 110), 0.8);
+        if (alive < 60) spawnMinion(g, b.minion, z.x + rr(g, -110, 110), z.y + rr(g, -110, 110), 0.8);
         if (ph >= 2) fan(g, z, 5, 0.3, 300, dmg * 0.45, col, Math.atan2(g.py - z.y, g.px - z.x), 0);
       }
       break;

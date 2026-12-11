@@ -6,6 +6,8 @@
 export type SfxId =
   | "shoot_pistol" | "shoot_shotgun" | "shoot_smg" | "shoot_railgun" | "shoot_plasma"
   | "shoot_flame" | "shoot_minigun" | "shoot_crossbow" | "shoot_grenade" | "shoot_tesla" | "shoot_laser"
+  | "shoot_revolver" | "shoot_void" | "shoot_saw" | "shoot_cryo" | "shoot_toxin"
+  | "shield_hit" | "crit_hit" | "low_hp" | "boss_phase" | "boss_grid" | "boss_forge" | "boss_lab"
   | "zombie_hit" | "zombie_die" | "player_hurt" | "reload" | "empty"
   | "coin" | "gem" | "powerup" | "heal" | "xp"
   | "upgrade" | "ui" | "wave" | "boss" | "dash" | "crate"
@@ -24,6 +26,51 @@ interface Tone { type: OscillatorType; f0: number; f1: number; dur: number; gain
 
 const SFX: Record<SfxId, Tone[]> = {
   fuse: [{ type: "square", f0: 900, f1: 1500, dur: 0.18, gain: 0.12 }, { type: "square", f0: 900, f1: 1500, dur: 0.18, gain: 0.1, delay: 0.2 }],
+  shoot_revolver: [
+    { type: "sawtooth", f0: 380, f1: 85, dur: 0.13, gain: 0.25 },
+    { type: "triangle", f0: 100, f1: 55, dur: 0.17, gain: 0.19, delay: 0.012 },
+  ],
+  shoot_void: [
+    { type: "sine", f0: 180, f1: 44, dur: 0.24, gain: 0.20 },
+    { type: "triangle", f0: 690, f1: 180, dur: 0.16, gain: 0.12, delay: 0.03 },
+  ],
+  shoot_saw: [
+    { type: "sawtooth", f0: 230, f1: 490, dur: 0.09, gain: 0.18 },
+    { type: "triangle", f0: 1150, f1: 590, dur: 0.14, gain: 0.12, delay: 0.025 },
+  ],
+  shoot_cryo: [
+    { type: "triangle", f0: 1260, f1: 720, dur: 0.08, gain: 0.15 },
+    { type: "sine", f0: 1840, f1: 1350, dur: 0.13, gain: 0.11, delay: 0.035 },
+  ],
+  shoot_toxin: [
+    { type: "triangle", f0: 410, f1: 145, dur: 0.11, gain: 0.16 },
+    { type: "sine", f0: 140, f1: 210, dur: 0.18, gain: 0.13, delay: 0.045 },
+  ],
+  shield_hit: [{ type: "triangle", f0: 1580, f1: 655, dur: 0.075, gain: 0.17 }],
+  crit_hit: [
+    { type: "triangle", f0: 490, f1: 150, dur: 0.08, gain: 0.15 },
+    { type: "sine", f0: 1440, f1: 1020, dur: 0.09, gain: 0.11, delay: 0.012 },
+  ],
+  low_hp: [
+    { type: "sine", f0: 106, f1: 55, dur: 0.12, gain: 0.24 },
+    { type: "sine", f0: 100, f1: 50, dur: 0.15, gain: 0.20, delay: 0.14 },
+  ],
+  boss_phase: [
+    { type: "triangle", f0: 320, f1: 85, dur: 0.31, gain: 0.26 },
+    { type: "square", f0: 210, f1: 74, dur: 0.29, gain: 0.14, delay: 0.08 },
+  ],
+  boss_grid: [
+    { type: "sawtooth", f0: 100, f1: 70, dur: 0.6, gain: 0.22 },
+    { type: "triangle", f0: 680, f1: 165, dur: 0.2, gain: 0.16, delay: 0.16 },
+  ],
+  boss_forge: [
+    { type: "sine", f0: 96, f1: 35, dur: 0.7, gain: 0.3 },
+    { type: "sawtooth", f0: 220, f1: 50, dur: 0.5, gain: 0.20, delay: 0.06 },
+  ],
+  boss_lab: [
+    { type: "triangle", f0: 220, f1: 440, dur: 0.3, gain: 0.18 },
+    { type: "triangle", f0: 262, f1: 520, dur: 0.36, gain: 0.16, delay: 0.16 },
+  ],
   shoot_pistol: [{ type: "square", f0: 520, f1: 120, dur: 0.09, gain: 0.22 }],
   shoot_shotgun: [
     { type: "sawtooth", f0: 240, f1: 50, dur: 0.18, gain: 0.34 },
@@ -211,8 +258,8 @@ export class AudioSystem {
   sfx(id: SfxId): void {
     if (this.disposed || this.muted || !this.sfxOn) return;
     const now = performance.now();
-    const last = this.lastPlay[id] ?? 0;
-    if (now - last < 28) return;
+    const last = this.lastPlay[id] ?? -Infinity;
+    if (now - last < (id === "low_hp" ? 3500 : 28)) return;
     this.lastPlay[id] = now;
     const ctx = this.ensureCtx();
     if (!this.master) return;

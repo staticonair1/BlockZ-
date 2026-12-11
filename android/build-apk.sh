@@ -71,7 +71,7 @@ fi
 "$SDK_TOOLS/zipalign" -c -P 16 4 "$WORK/signed.apk"
 "$SDK_TOOLS/apksigner" verify --verbose --print-certs "$WORK/signed.apk"
 "$SDK_TOOLS/aapt2" dump badging "$WORK/signed.apk" > "$WORK/badging.txt"
-grep -q "^package: name='com.blockz.arena.extended.circuit' versionCode='1' versionName='2.1-last-circuit-test'" "$WORK/badging.txt" \
+grep -q "^package: name='com.blockz.arena.extended.circuit' versionCode='2' versionName='2.2-last-circuit-test'" "$WORK/badging.txt" \
   || fail "APK is not the expected side-by-side Blackout package/version."
 grep -q "^launchable-activity: name='com.blockz.arena.survival.MainActivity'" "$WORK/badging.txt" \
   || fail "Blackout launch activity missing."

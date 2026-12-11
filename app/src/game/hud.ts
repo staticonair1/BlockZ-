@@ -5,6 +5,7 @@
  */
 import type { Game } from "./game";
 import { Ui } from "./ui";
+import { isLowHealth, reducedMotion } from "./feedback";
 import { MUTATORS, THEMES, WAVE_KIND_META, ZOMBIES } from "./data";
 
 export function renderHud(ui: Ui, g: Game): void {
@@ -13,11 +14,14 @@ export function renderHud(ui: Ui, g: Game): void {
   const narrow = VW < 640;
   const touch = g.input.isTouchDevice;
   const left = g.settings.leftHanded;
+  const reduced = reducedMotion(g.lowFx(), g.settings.shake);
 
   // ------------------------------------------------ HP card (top-left)
   const lw = Math.max(150, Math.min(250, VW * 0.3));
   const hx = safe.l, hy = safe.t;
-  ui.panel(hx, hy, lw, 46, { fill: "#0b1119", alpha: 0.82, r: 12 });
+  const lowHp = isLowHealth(g.hp, g.maxHp);
+  const cardHeight = lowHp ? 62 : 46;
+  ui.panel(hx, hy, lw, cardHeight, { fill: "#0b1119", alpha: 0.88, r: 12, border: lowHp ? "#ff6075" : undefined });
   const hpFrac = g.hp / g.maxHp;
   const hpCol = hpFrac > 0.5 ? "#35e0b0" : hpFrac > 0.25 ? "#ffb02e" : "#ff4d4d";
   ui.text("♥", hx + 12, hy + 15, { size: 14, color: hpCol, align: "center" });
@@ -25,8 +29,9 @@ export function renderHud(ui: Ui, g: Game): void {
   ui.text(`${Math.ceil(Math.max(0, g.hp))} / ${g.maxHp}`, hx + 24 + (lw - 34) / 2, hy + 16, { size: 11, color: "#fff", align: "center" });
   ui.bar(hx + 24, hy + 31, lw - 34, 6, g.xp / Math.max(1, xpNeedOf(g)), "#3ec6ff");
   ui.text(`Lv ${g.level}`, hx + 12, hy + 34, { size: 9, color: "#9fe9ff", align: "center" });
+  if (lowHp) ui.text("!  جان بحرانی", hx + lw / 2, hy + 51, { size: 12, color: "#ffc4cc", align: "center" });
   let sx = hx + 2;
-  const sy = hy + 52;
+  const sy = hy + cardHeight + 6;
   const status: Array<[string, string]> = [];
   if (g.shieldT > 0) status.push([`🛡 ${Math.ceil(g.shieldT)}`, "#6ee7a0"]);
   if (g.powerDmgT > 0) status.push([`💥 ${Math.ceil(g.powerDmgT)}`, "#ff6b6b"]);
@@ -59,6 +64,8 @@ export function renderHud(ui: Ui, g: Game): void {
     ui.text("⚠ " + m.faName, VW / 2, by + 54.5, { size: 11, color: m.color, align: "center" });
   }
 
+  if (g.campaignContract === "overheat") ui.bar(VW / 2 - 35, by + (g.mutator ? 69 : 45), 70, 5, g.circuitHeat, "#ff9d67");
+
   // ------------------------------------------------ currencies + pause (top-right)
   const pr = 17;
   const px = VW - safe.r - pr, py = safe.t + pr + 2;
@@ -78,11 +85,13 @@ export function renderHud(ui: Ui, g: Game): void {
 
   // ------------------------------------------------ boss bar
   const boss = g.bossRef;
+  let bossPanelEnd = safe.t + 52;
   if (boss && boss.alive && boss.boss) {
     const bwid = Math.min(520, VW - (narrow ? 40 : 120));
-    const bby = narrow ? safe.t + 100 : safe.t + (g.mutator ? 72 : 52);
+    const bby = safe.t + (narrow ? 100 : g.mutator ? 72 : 52);
+    bossPanelEnd = bby + 36;
     ui.panel(VW / 2 - bwid / 2, bby, bwid, 36, { fill: "#140a12", alpha: 0.88, r: 10, border: boss.boss.colors.glow });
-    ui.text(`${boss.boss.faName} — ${boss.boss.title}`, VW / 2, bby + 11, { size: 12, color: boss.boss.colors.glow, align: "center", maxW: bwid - 20 });
+    ui.text(`${boss.boss.faName} · فاز ${Math.max(1, boss.bphase)} از ۳`, VW / 2, bby + 11, { size: 12, color: boss.boss.colors.glow, align: "center", maxW: bwid - 20 });
     ui.bar(VW / 2 - bwid / 2 + 10, bby + 21, bwid - 20, 9, boss.hp / boss.maxHp, boss.boss.colors.glow);
     for (const m of [0.6, 0.3]) { c.fillStyle = "rgba(255,255,255,0.7)"; c.fillRect(VW / 2 - bwid / 2 + 10 + (bwid - 20) * m - 1, bby + 20, 2, 11); }
     // off-screen arrow
@@ -96,7 +105,7 @@ export function renderHud(ui: Ui, g: Game): void {
   }
 
   // ------------------------------------------------ combo
-  if (g.combo >= 3 && g.comboT > 0) {
+  if (g.combo >= 3 && g.comboT > 0 && g.bossIntroT <= 0 && (boss?.phaseT ?? 0) <= 0) {
     const cy = (narrow ? safe.t + 100 : safe.t + (g.mutator ? 76 : 56)) + (g.bossRef ? 50 : 0);
     ui.text(`×${g.combo} کمبو`, VW / 2, cy, { size: 16 + Math.min(10, g.combo / 6), color: "#ffd24d", align: "center", alpha: Math.min(1, g.comboT) });
   }
@@ -136,7 +145,7 @@ export function renderHud(ui: Ui, g: Game): void {
   }
 
   // ------------------------------------------------ toasts
-  let ty = hy + 50 + (status.length ? 26 : 0);
+  let ty = hy + cardHeight + 4 + (status.length ? 26 : 0);
   for (const t of g.toasts) {
     const w = Math.min(VW * 0.6, ui.measure(t.txt, 12) + 22);
     ui.panel(safe.l, ty, w, 24, { fill: "#0b1119", alpha: Math.min(0.85, t.t), r: 10, border: t.color });
@@ -164,15 +173,19 @@ export function renderHud(ui: Ui, g: Game): void {
     if (g.mutator) { const m = MUTATORS.find((x) => x.id === g.mutator)!; ui.text(`⚠ ${m.faName}: ${m.desc}`, VW / 2, y + 52, { size: 13, color: m.color, align: "center", maxW: VW - 40 }); }
     c.globalAlpha = 1;
   }
-  if (g.bossIntroT > 0 && g.bossRef?.boss) {
-    const b = g.bossRef.boss;
-    const a = Math.min(1, g.bossIntroT, (3 - g.bossIntroT) * 3);
-    c.globalAlpha = a;
-    c.fillStyle = "rgba(0,0,0,0.45)"; c.fillRect(0, VH * 0.2, VW, 110);
-    ui.text("⚠ باس ⚠", VW / 2, VH * 0.2 + 22, { size: 15, color: "#ff4d4d", align: "center" });
-    ui.text(b.faName, VW / 2, VH * 0.2 + 56, { size: 40, color: b.colors.glow, align: "center", maxW: VW - 30 });
-    ui.text(b.title + " — " + b.desc, VW / 2, VH * 0.2 + 92, { size: 13, color: "#e8eef4", align: "center", maxW: VW - 30, bold: false });
-    c.globalAlpha = 1;
+  if (boss?.boss && boss.alive && (g.bossIntroT > 0 || boss.phaseT > 0)) {
+    const b = boss.boss;
+    const incoming = g.bossIntroT > 0;
+    const heading = incoming ? `ورود باس: ${b.faName}` : `تغییر فاز: ${Math.max(1, boss.bphase)} از ۳`;
+    const detail = incoming ? `${b.title} · ${b.desc}` : "از محدودهٔ هشدار فاصله بگیر";
+    const w = Math.min(390, VW - safe.l - safe.r - 22);
+    const y = bossPanelEnd + 5;
+    c.save();
+    if (!reduced && incoming) c.globalAlpha = Math.min(1, 0.5 + g.bossIntroT, 0.55 + (3 - g.bossIntroT) * 2);
+    ui.panel(VW / 2 - w / 2, y, w, 46, { fill: "#080b13", alpha: 0.92, r: 10, border: b.colors.glow });
+    ui.text(heading, VW / 2, y + 13, { size: 15, color: b.colors.glow, align: "center", maxW: w - 20 });
+    ui.text(detail, VW / 2, y + 32, { size: 11, color: "#e8eef4", align: "center", maxW: w - 20, bold: false });
+    c.restore();
   }
   if (g.warnT > 0) {
     c.globalAlpha = Math.min(1, g.warnT);

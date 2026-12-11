@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "verify": "node scripts/verify-game.mjs",
     "headless": "node --import tsx scripts/headless.ts",
-    "test:campaign": "node --import tsx scripts/test-campaign.ts"
+    "test:campaign": "node --import tsx scripts/test-campaign.ts",
+    "test:circuit": "npm run test:campaign && node --import tsx scripts/test-boss-circuit.ts && node --import tsx scripts/test-feedback.ts && node --import tsx scripts/test-circuit-combat.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.17.3",

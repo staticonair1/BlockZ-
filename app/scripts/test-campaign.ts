@@ -17,6 +17,7 @@ const clear=(g:InstanceType<typeof Game>)=>{
   g.onWaveClear();
 };
 const next=(g:InstanceType<typeof Game>)=>{
+  if(g.state==="circuitBrief"){g.choosePath("shelter");g.chooseContract("none");}
   if(g.state==="perk")g.pickPerk(g.perkChoices[0]);
   assert.equal(g.state,"shop");g.closeShop();
 };
@@ -59,3 +60,13 @@ g.profiles.switchTo(p.id);g.loadProfile();assert.equal(g.campaign.sectors.lab?.b
 g.startRun();assert.equal(g.campaignSector,null);assert.equal(g.wave,1);
 assert.deepEqual(normalizeCampaign({version:1,last:"lab",sectors:{lab:{best:NaN,resume:{} as any}}}).sectors.lab,{best:0,resume:undefined,milestone:undefined});
 console.log("PASS 300 fixture waves, three distinct final bosses, unlock order, profile isolation, legacy survival");
+
+g=make();g.profiles.create("QA contract");g.loadProfile();g.startCampaign("city","tech");
+g.wave=5;g.nextWave();g.wave=5;clear(g);
+assert.equal(g.state,"circuitBrief");
+g.choosePath("grid");g=make();g.continueCampaign();
+assert.equal(g.campaignPath,"grid");assert.equal(g.state,"circuitBrief");
+g.choosePath("shelter");assert.equal(g.campaignPath,"grid");
+g.chooseContract("overheat");g=make();g.continueCampaign();
+assert.equal(g.campaignContract,"overheat");assert.ok(g.state==="perk"||g.state==="shop");
+console.log("PASS story and optional Hell contract persist across cold reload");

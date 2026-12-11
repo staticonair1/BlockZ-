@@ -1,3 +1,6 @@
+import { bossEntranceSound, isLowHealth, shotFeedback } from "./feedback";
+import { bossCircuitDamage } from "./bossCircuit";
+import { sweepCircle, sweepWall } from "./sweep";
 /**
  * game.ts — BlockZ II core: run state, player, combat, pickups, shop, skills, checkpoints, meta progression.
  * Enemy behaviour lives in enemies.ts / bosses.ts, rendering in render.ts / screens.ts.
@@ -18,12 +21,12 @@ import type { Zombie, Bullet, EBullet, Particle, Pickup, FloatText, Zone, BeamFx
 import { generateLayout, buildStaticLayer, makeDecalLayer, clearDecals, splat, scorch, type Obstacle, type Terrain, type DecalLayer, makeRng } from "./world";
 import * as En from "./enemies";
 import { campaignMap, CAMPAIGN_INTERVAL, CAMPAIGN_WAVES, finalBoss, isUnlocked, newCampaign,
-  normalizeCampaign, plannedEvent, sectorDef, type Role, type RunSave, type Sector } from "./campaign";
+  normalizeCampaign, plannedEvent, sectorDef, CONTRACTS, type CircuitPath, type Contract, type Role, type RunSave, type Sector } from "./campaign";
 import * as Bo from "./bosses";
 
 export type UiState =
   | "profile" | "profileNew" | "profileEdit" | "title" | "select" | "arsenal" | "talents" | "store" | "missions" | "settings"
-  | "campaign" | "campaignWon" | "perk" | "playing" | "shop" | "paused" | "gameover";
+  | "campaign" | "campaignWon" | "circuitBrief" | "perk" | "playing" | "shop" | "paused" | "gameover";
 
 export const MAGNET_BASE = 100;
 export const MAX_ZOMBIES = 170;
@@ -51,6 +54,16 @@ export class Game {
   perimeterPressure = 0;
   private perimeterDirection = 0;
   waveRandom = Math.random;
+  combatRandom = Math.random;
+  fxRandom = Math.random;
+  campaignPath: CircuitPath | null = null;
+  campaignContract: Contract | null = null;
+  circuitHeat = 0;
+  private circuitPurgeSpent = false;
+  private heatLocked = false;
+  campaignDirector = 0;
+  deathCause = "";
+  private waveElapsed = 0;
   unlocked = new Set<string>(["pistol"]);
   unlockedChars = new Set<string>(["ranger"]);
   skinsOwned = new Set<string>();
@@ -257,7 +270,7 @@ export class Game {
   save(boundary = false): void {
     // Economy and achievements earned mid-wave commit with the wave clear, not a close/reopen.
     if (this.campaignSector && (this.state === "playing" || this.state === "paused" || this.prevState === "paused" && this.state === "settings") && !boundary) return;
-    if (this.campaignSector && (this.state === "shop" || this.state === "perk")) this.storeCampaign(this.state);
+    if (this.campaignSector && (this.state === "shop" || this.state === "perk" || this.state === "circuitBrief")) this.storeCampaign(this.state);
     const p = this.profiles.current;
     if (!p) return;
     const d: ProfileSave = {
@@ -547,7 +560,7 @@ export class Game {
 
   dmgMul(): number {
     return (1 + 0.15 * this.upg("dmg") + 0.04 * this.talentLevel("t_dmg")) *
-      (this.powerDmgT > 0 ? 1.5 : 1) * (this.berserkOn() ? 1.35 : 1) * (this.perks.has("glass") ? 1.4 : 1);
+      (this.powerDmgT > 0 ? 1.5 : 1) * (this.berserkOn() ? 1.35 : 1) * (this.perks.has("glass") ? 1.4 : 1) * (this.campaignSector && this.campaignPath === "grid" ? 1.12 : 1) * (this.campaignContract === "overheat" ? 1.22 : 1);
   }
   rateMul(): number {
     return (1 + 0.12 * this.upg("rate") + 0.03 * this.talentLevel("t_rate")) *
@@ -597,6 +610,7 @@ export class Game {
   setupMap(stage: number, first = false): void {
     this.stage = stage;
     this.map = this.campaignSector ? campaignMap(this.campaignSector) : mapForStage(stage);
+    if (this.campaignSector && this.campaignContract === "blackout") this.map = {...this.map, darkness: Math.max(this.map.darkness, 0.44)};
     this.aw = this.map.aw; this.ah = this.map.ah;
     this.mapSeed = (this.runSeed * 7919 + stage * 104729) >>> 0;
     const layout = generateLayout(this.map, this.mapSeed);
@@ -658,7 +672,9 @@ export class Game {
   private resetRunState(): void {
     this.runSeed = (Math.random() * 1e9) | 0;
     this.pendingShield = 0; this.campaignReplay = false; this.perimeterPressure = 0; this.perimeterDirection = 0;
-    this.waveRandom = Math.random;
+    this.waveRandom = Math.random; this.combatRandom = Math.random;
+    this.campaignPath = null; this.campaignContract = null; this.circuitHeat = 0; this.heatLocked = false;
+    this.campaignDirector = 0; this.waveElapsed = 0; this.deathCause = "";
     this.diff = DIFFICULTIES.find((d) => d.id === this.difficultyId) ?? DIFFICULTIES[0];
     this.char = CHARACTERS.find((c) => c.id === this.selectedChar) ?? CHARACTERS[0];
     this.charColors = this.charColorsFor(this.char);
@@ -712,6 +728,8 @@ export class Game {
     const slot = this.campaign.sectors[this.campaignSector] ??= {best: 0};
     slot.resume = {
       wave: this.wave, stage: this.stage, seed: this.runSeed, phase, role: this.campaignRole, retries: 0,
+      path: this.campaignPath ?? undefined, contract: this.campaignContract ?? undefined,
+      heat: this.circuitHeat, director: this.campaignDirector, replay: this.campaignReplay,
       charId: this.char.id, weaponId: this.primary.def.id, secondaryId: this.secondary?.def.id ?? null,
       upgrades: {...this.upgrades}, perks: [...this.perks], hp: this.hp, maxHp: this.maxHp,
       score: this.score, kills: this.kills, reviveLeft: false, xpBoost: this.xpBoost, skillLvl: 0, savedAt: Date.now(),
@@ -733,6 +751,9 @@ export class Game {
     this.selectedChar = run.charId; this.difficultyId = run.difficulty;
     this.resetRunState();
     this.runSeed = run.seed;
+    this.campaignPath = run.path === "shelter" || run.path === "grid" ? run.path : null;
+    this.campaignContract = CONTRACTS.some(c => c.id === run.contract) ? run.contract! : null;
+    this.circuitHeat = run.heat ?? 0; this.campaignDirector = run.director ?? 0; this.campaignReplay = !!run.replay;
     this.wave = run.wave;
     this.setupMap(1);
     this.px = Number.isFinite(run.x) ? run.x : this.aw / 2;
@@ -877,6 +898,9 @@ export class Game {
     const newStage = sector ? 1 : stageForWave(this.wave);
     const rndWave = sector ? makeRng((this.runSeed ^ Math.imul(this.wave, 2654435761)) >>> 0) : Math.random;
     this.waveRandom = rndWave;
+    this.combatRandom = sector ? makeRng((this.runSeed ^ Math.imul(this.wave, 2246822519) ^ 0x4ab1) >>> 0) : Math.random;
+    this.fxRandom = sector ? makeRng((this.runSeed ^ Math.imul(this.wave, 3266489917) ^ 0x7ffc) >>> 0) : Math.random;
+    this.waveElapsed = 0; this.circuitHeat = 0; this.heatLocked = false; this.circuitPurgeSpent = false;
     this.perimeterPressure = 0; this.perimeterDirection = 0;
     if (sector) {
       this.clearPools();
@@ -919,18 +943,22 @@ export class Game {
     }
     const sp = this.diff.spawn;
     let n = base * sp;
+    if (sector && this.wave > 12) n *= 1 + this.campaignDirector * 0.55;
+    if (sector && this.campaignPath === "grid") n *= 1.08;
+    if (sector && this.campaignContract === "red") n *= 1.1;
     if (this.mutator === "swarm") n *= 1.4;
     if (this.waveKind === "horde") n *= 1.5;
     if (boss) n *= 0.4;
     this.zombiesLeft = Math.round(n);
     if (this.waveKind === "survive") { this.surviveT = 26 + this.wave * 0.6; this.zombiesLeft = 9999; }
     if (this.waveKind === "elite") { this.eliteQueue = 3 + Math.floor(this.wave / 6); this.zombiesLeft = Math.round(n * 0.4) + this.eliteQueue; }
+    if (sector && this.campaignContract === "red" && !boss) this.eliteQueue += 2 + Math.floor(this.wave / 25);
     this.spawnT = 1.2;
     this.cratesBought = 0;
     if (boss) {
       En.spawnBoss(this);
       this.bossIntroT = 3;
-      this.audio.sfx("boss");
+      this.audio.sfx(bossEntranceSound(this.bossRef?.boss?.id));
       this.audio.startMusic(2);
       this.vibrate(180);
     } else {
@@ -960,7 +988,15 @@ export class Game {
     const sector = this.campaignSector;
     if (sector && (this.zombiesLeft !== 0 || this.bossAlive || this.zombies.some(z => z.alive))) return;
     const kgold = this.talentLevel("k_gold") > 0 ? 1.5 : 1;
-    let bonus = Math.round((20 + this.wave * 14) * this.coinMul() * kgold);
+    const contractReward = CONTRACTS.find(c => c.id === this.campaignContract)?.reward ?? 1;
+    let bonus = Math.round((20 + this.wave * 14) * this.coinMul() * kgold * contractReward);
+    if (sector && this.wave >= 10 && this.waveElapsed >= 2) {
+      // Small between-wave adjustment: clear speed and damage, smoothed to avoid a sudden spike.
+      const speed = Math.max(-1, Math.min(1, (52 - this.waveElapsed) / 42));
+      const damage = Math.min(1, this.dmgTakenThisWave / Math.max(1, this.maxHp));
+      const target = 0.16 * speed - 0.11 * damage;
+      this.campaignDirector = Math.max(-0.09, Math.min(0.17, 0.72 * this.campaignDirector + 0.28 * target));
+    }
     const perfect = this.dmgTakenThisWave === 0;
     if (perfect) { bonus = Math.round(bonus * 1.5); this.toast("موج بی‌نقص! پاداش ×۱.۵", "#ffd24d"); }
     if (!sector || !this.campaignReplay) { this.wallet.coins += bonus; this.runCoins += bonus; this.track("coins", bonus); }
@@ -980,7 +1016,30 @@ export class Game {
     this.input.setMenuMode(true);
     this.rerolls = 0;
     this.makeOffers();
+    if (sector && this.wave >= 5 && (!this.campaignPath || !this.campaignContract)) this.go("circuitBrief");
+    else this.offerPerks();
+    if (this.campaignSector) this.save();
+  }
+
+  choosePath(path: CircuitPath): void {
+    if (this.state !== "circuitBrief" || this.campaignPath || !this.campaignSector) return;
+    this.campaignPath = path;
+    this.save();
+  }
+
+  chooseContract(contract: Contract): void {
+    if (this.state !== "circuitBrief" || !this.campaignPath || this.campaignContract || !this.campaignSector) return;
+    this.campaignContract = contract;
+    // Refresh only the display/layout derived from the same world seed.
+    if (contract === "blackout") this.setupMap(1);
     this.offerPerks();
+    this.save();
+  }
+
+  skipPerk(): void {
+    if (this.state !== "perk") return;
+    if (!this.campaignSector || !this.campaignReplay) this.wallet.coins += this.campaignSector ? 90 : 150;
+    this.perkChoices = []; this.go("shop"); this.audio.sfx("coin");
     if (this.campaignSector) this.save();
   }
 
@@ -1145,7 +1204,7 @@ export class Game {
     switch (this.state) {
       case "playing": case "paused": this.togglePause(); break;
       case "talents": if (this.prevState === "paused") { this.audio.sfx("ui"); this.go("paused"); } else { this.audio.sfx("ui"); this.go("title"); } break;
-      case "perk": case "shop": if (this.campaignSector) this.quitToMenu(); break;
+      case "perk": case "shop": case "circuitBrief": if (this.campaignSector) this.quitToMenu(); break;
       case "campaign": case "campaignWon":
       case "arsenal": case "select": case "store": case "missions": case "settings":
         this.audio.sfx("ui"); this.go(this.prevState === "paused" && this.state === "settings" ? "paused" : "title"); break;
@@ -1199,7 +1258,11 @@ export class Game {
   private updatePlaying(dt: number): void {
     const inp = this.input;
     this.playTime += dt;
-    this.runTime += dt;
+    this.runTime += dt; this.waveElapsed += dt;
+    if (this.campaignContract === "overheat") {
+      this.circuitHeat = Math.max(0, this.circuitHeat - dt * (this.heatLocked ? 0.65 : 0.13));
+      if (this.heatLocked && this.circuitHeat <= 0.34) this.heatLocked = false;
+    }
     this.buildGrid();
 
     // timers
@@ -1478,7 +1541,8 @@ export class Game {
     const other = slot === this.primary ? this.secondary : this.primary;
     if (other && other.reloadT > 0) { other.reloadT -= dt; if (other.reloadT <= 0) other.ammo = other.magMax; }
     if (!slot) return;
-    const wantFire = (inp.mouseDown || inp.aim.active) && this.stunPlayerT <= 0;
+    const wantFire = (inp.mouseDown || inp.aim.active) && this.stunPlayerT <= 0 && !this.heatLocked;
+    if (!wantFire && inp.isTouchDevice) slot.burstLeft = 0;
     slot.fireT -= dt;
     slot.spin += dt * (wantFire && slot.ammo > 0 ? 38 : 6);
     if (slot.reloadT > 0) {
@@ -1527,11 +1591,16 @@ export class Game {
   }
 
   private shoot(slot: WeaponSlot): void {
+    if (this.campaignContract === "overheat" && this.heatLocked) return;
     const d = slot.def;
     const wl = weaponLevelMul(this.weaponLevel(d.id));
     slot.ammo--;
     slot.alt = -slot.alt;
     const baseDmg = d.damage * wl.dmg * this.dmgMul();
+    if (this.campaignContract === "overheat") {
+      this.circuitHeat = Math.min(1, this.circuitHeat + Math.max(0.06, 0.36 / d.fireRate));
+      if (this.circuitHeat >= 1) { this.heatLocked = true; this.toast("هشدار: سلاح در حال خنک‌شدن", "#ffb02e"); }
+    }
     const m = this.muzzlePos(d, slot.alt);
     this.muzzleAng = this.aim;
     this.muzzleT = 0.07;
@@ -1542,7 +1611,7 @@ export class Game {
     if (d.special === "beam") { this.fireLaser(baseDmg, m.x, m.y); this.afterShot(slot, d, m); return; }
 
     const n = d.projectiles + this.extraProjectiles();
-    const volleys = this.perks.has("doubler") && Math.random() < 0.18 ? 2 : 1;
+    const volleys = this.perks.has("doubler") && this.combatRandom() < 0.18 ? 2 : 1;
     const slow = Math.max(d.slow, this.perks.has("frost") ? 0.25 : 0, this.char.passive === "chill" ? 0.12 : 0);
     const burn = Math.max(d.burn, this.perks.has("ignite") ? 5 : 0, this.char.passive === "ignite" ? 5 : 0);
     const marked = this.markShots > 0;
@@ -1551,10 +1620,10 @@ export class Game {
         const b = obtain(this.bullets);
         if (!b) break;
         const spreadOffset = n > 1 ? (i - (n - 1) / 2) * 0.09 : 0;
-        const a = this.aim + spreadOffset + (Math.random() - 0.5) * d.spread * 2;
-        b.x = m.x; b.y = m.y; b.fromX = m.x; b.fromY = m.y;
+        const a = this.aim + spreadOffset + (this.combatRandom() - 0.5) * d.spread * 2;
+        b.x = this.px; b.y = this.py - 14; b.fromX = m.x; b.fromY = m.y;
         b.vx = Math.cos(a) * d.bulletSpeed; b.vy = Math.sin(a) * d.bulletSpeed;
-        const crit = marked || Math.random() < this.critChance();
+        const crit = marked || this.combatRandom() < this.critChance();
         b.crit = crit; b.mark = marked;
         b.dmg = baseDmg * (crit ? this.critMul() : 1);
         b.pierce = d.pierce + this.extraPierce();
@@ -1570,7 +1639,7 @@ export class Game {
     }
     if (marked) { this.markShots--; if (this.markShots === 0) this.addText(this.px, this.py - 40, "نشانه تمام شد", "#ff4d6d"); }
     if (d.special === "flame") {
-      for (let i = 0; i < 5; i++) this.spawnParticleV(m.x, m.y, Math.cos(this.aim + (Math.random() - 0.5) * 0.7) * (140 + Math.random() * 120), Math.sin(this.aim + (Math.random() - 0.5) * 0.7) * (140 + Math.random() * 120), i % 2 ? "#ff7a3d" : "#ffb36b", 3 + Math.random() * 3, 0.28);
+      for (let i = 0; i < 5; i++) this.spawnParticleV(m.x, m.y, Math.cos(this.aim + (this.combatRandom() - 0.5) * 0.7) * (140 + this.combatRandom() * 120), Math.sin(this.aim + (this.combatRandom() - 0.5) * 0.7) * (140 + this.combatRandom() * 120), i % 2 ? "#ff7a3d" : "#ffb36b", 3 + this.combatRandom() * 3, 0.28);
     }
     this.afterShot(slot, d, m);
   }
@@ -1578,33 +1647,22 @@ export class Game {
   private afterShot(slot: WeaponSlot, d: WeaponDef, m: { x: number; y: number }): void {
     for (let i = 0; i < 3; i++) this.spawnParticle(m.x, m.y, d.tracer, 2, 90, 0.15);
     if (d.casing && this.quality !== "low") {
-      const side = this.aim + Math.PI / 2 + (Math.random() - 0.5) * 0.6;
+      const side = this.aim + Math.PI / 2 + (this.fxRandom() - 0.5) * 0.6;
       const p = obtain(this.particles);
       if (p) {
         p.x = this.px + Math.cos(this.aim) * 14; p.y = this.py - 14 + Math.sin(this.aim) * 14;
-        p.vx = Math.cos(side) * (60 + Math.random() * 60); p.vy = Math.sin(side) * (60 + Math.random() * 60) - 90;
-        p.life = p.maxLife = 0.7; p.size = d.model === "shotgun" ? 4.5 : 3; p.color = d.model === "shotgun" ? "#d04a3a" : "#e8c46a"; p.grav = 500; p.shape = 1; p.rot = Math.random() * 6;
+        p.vx = Math.cos(side) * (60 + this.fxRandom() * 60); p.vy = Math.sin(side) * (60 + this.fxRandom() * 60) - 90;
+        p.life = p.maxLife = 0.7; p.size = d.model === "shotgun" ? 4.5 : 3; p.color = d.model === "shotgun" ? "#d04a3a" : "#e8c46a"; p.grav = 500; p.shape = 1; p.rot = this.fxRandom() * 6;
       }
     }
     if ((d.model === "shotgun" || d.model === "sniper" || d.model === "launcher" || d.model === "revolver" || d.model === "rail") && this.quality !== "low") {
       for (let i = 0; i < 3; i++) {
         const p = obtain(this.particles);
-        if (p) { p.x = m.x; p.y = m.y; p.vx = Math.cos(this.aim) * (40 + Math.random() * 60) + (Math.random() - 0.5) * 30; p.vy = Math.sin(this.aim) * (40 + Math.random() * 60) - 20 + (Math.random() - 0.5) * 30; p.life = p.maxLife = 0.55; p.size = 4 + Math.random() * 4; p.color = "rgba(200,205,215,0.5)"; p.grav = -20; p.shape = 2; p.rot = 0; }
+        if (p) { p.x = m.x; p.y = m.y; p.vx = Math.cos(this.aim) * (40 + this.fxRandom() * 60) + (this.fxRandom() - 0.5) * 30; p.vy = Math.sin(this.aim) * (40 + this.fxRandom() * 60) - 20 + (this.fxRandom() - 0.5) * 30; p.life = p.maxLife = 0.55; p.size = 4 + this.fxRandom() * 4; p.color = "rgba(200,205,215,0.5)"; p.grav = -20; p.shape = 2; p.rot = 0; }
       }
     }
     this.shake(d.shake * 0.8);
-    this.audio.sfx(
-      d.model === "pistol" || d.model === "akimbo" ? "shoot_pistol" :
-      d.model === "shotgun" ? "shoot_shotgun" :
-      d.model === "smg" || d.model === "mini" || d.model === "rifle" ? "shoot_smg" :
-      d.model === "rail" || d.model === "sniper" ? "shoot_railgun" :
-      d.model === "revolver" ? "shoot_shotgun" :
-      d.model === "plasma" || d.model === "void" ? "shoot_plasma" :
-      d.model === "flame" ? "shoot_flame" :
-      d.model === "xbow" || d.model === "sawl" ? "shoot_crossbow" :
-      d.model === "launcher" || d.model === "toxin" || d.model === "mine" ? "shoot_grenade" :
-      d.model === "tesla" ? "shoot_tesla" : d.model === "cryo" ? "shoot_smg" : "shoot_laser",
-    );
+    this.audio.sfx(shotFeedback(d.model).sound);
   }
 
   private fireTesla(dmg: number, mx: number, my: number): void {
@@ -1626,7 +1684,7 @@ export class Game {
     let cur: Zombie | null = first;
     let d = dmg;
     const hit = new Set<Zombie>();
-    const crit = Math.random() < this.critChance();
+    const crit = this.combatRandom() < this.critChance();
     for (let hop = 0; hop < 5 && cur; hop++) {
       this.addBeam(prev.x, prev.y, cur.x, cur.y - 12, "#7de3ff", 4, 0.2);
       hit.add(cur);
@@ -1648,15 +1706,16 @@ export class Game {
   }
 
   private fireLaser(dmg: number, mx: number, my: number): void {
-    const len = 980;
     const dx = Math.cos(this.aim), dy = Math.sin(this.aim);
-    const x2 = mx + dx * len, y2 = my + dy * len;
+    const x0 = this.px, y0 = this.py - 14;
+    const len = 980 * Math.min(1, sweepWall(x0,y0,dx*980,dy*980,this.obstacles).t);
+    const x2 = x0 + dx * len, y2 = y0 + dy * len;
     this.addBeam(mx, my, x2, y2, "#ff2e88", 8, 0.24);
-    const crit = this.markShots > 0 || Math.random() < this.critChance();
+    const crit = this.markShots > 0 || this.combatRandom() < this.critChance();
     for (let i = 0; i < this.zombies.length; i++) {
       const z = this.zombies[i];
       if (!z.alive || z.spawnT > 0) continue;
-      const rx = z.x - mx, ry = (z.y - 12) - my;
+      const rx = z.x - x0, ry = (z.y - 12) - y0;
       const proj = rx * dx + ry * dy;
       if (proj < 0 || proj > len) continue;
       const perp = Math.abs(rx * dy - ry * dx);
@@ -1673,7 +1732,7 @@ export class Game {
     else if (b.spec === "mine") this.placeMine(b.x, b.y, b.aoe, b.dmg, true);
     else if (b.spec === "gravity") {
       this.addZone(b.x, b.y, b.aoe, b.dmg, 1.7, true, "#7a4dff", "well");
-      this.zones.find((z) => z.alive && z.kind === "well" && z.x === b.x && z.y === b.y && z.life > 1.6)!.pull = 330;
+      const well = this.zones.find((z) => z.alive && z.kind === "well" && z.x === b.x && z.y === b.y && z.life > 1.6); if (well) well.pull = 330;
     } else if (b.spec === "poisonlob") {
       this.explode(b.x, b.y, b.aoe, b.dmg, { color: "#b6ff4d", slow: 0.3 });
       this.addZone(b.x, b.y, b.aoe * 0.9, b.dmg * 1.3, 4, true, "#b6ff4d", "poison");
@@ -1700,38 +1759,45 @@ export class Game {
         if (b.bounce > 0) { this.reflect(b, b.x < 0 || b.x > this.aw); b.x = Math.max(1, Math.min(this.aw - 1, b.x)); b.y = Math.max(1, Math.min(this.ah - 1, b.y)); }
         else { if (b.spec !== "none") this.endBullet(b); b.alive = false; continue; }
       }
-      if (this.pointInObstacle(b.x, b.y)) {
-        if (b.bounce > 0) {
-          const hitX = this.pointInObstacle(b.x, oy) && !this.pointInObstacle(ox, b.y) ? true : !(this.pointInObstacle(ox, b.y) && !this.pointInObstacle(b.x, oy));
-          b.x = ox; b.y = oy;
-          this.reflect(b, hitX);
-        } else {
-          if (b.spec !== "none") this.endBullet(b);
-          else for (let i = 0; i < 3; i++) this.spawnParticle(b.x, b.y, "#8a98a8", 2, 90, 0.2);
-          b.alive = false; continue;
-        }
-      }
-      if (b.spec === "mine") continue;
-      const n = this.near(b.x, b.y, 56);
-      for (let k = 0; k < n; k++) {
-        const zi = this.nearBuf[k];
-        const z = this.zombies[zi];
+      const sx = b.x - ox, sy = b.y - oy;
+      const wall = sweepWall(ox, oy, sx, sy, this.obstacles);
+      const reach = Math.min(1, wall.t);
+      const n = this.near(ox + sx * reach * 0.5, oy + sy * reach * 0.5, 125 + Math.hypot(sx, sy) * reach * 0.5);
+      const contacts: {zi:number;t:number}[] = [];
+      if (b.spec !== "mine") for (let k=0;k<n;k++) {
+        const zi = this.nearBuf[k], z = this.zombies[zi];
         if (!z.alive || z.spawnT > 0) continue;
         const rr = z.def.radius * z.def.scale * (z.elite ? 1.2 : 1) + 5;
-        const dx = z.x - b.x, dy = (z.y - 12) - b.y;
-        if (dx * dx + dy * dy >= rr * rr) continue;
+        const t = sweepCircle(ox,oy,sx,sy,z.x,z.y-12,rr);
+        if(t < wall.t && t <= 1) contacts.push({zi,t});
+      }
+      contacts.sort((a,b)=>a.t-b.t);
+      for (const {zi,t} of contacts) {
+        const z = this.zombies[zi];
+        if (!z.alive) continue;
         let seen = false;
         for (let h = 0; h < b.hitN; h++) if (b.hitIds[h] === zi) { seen = true; break; }
         if (seen) continue;
+        b.x = ox + sx*t; b.y = oy + sy*t;
         if (b.spec === "lob" || b.spec === "gravity" || b.spec === "poisonlob") { this.endBullet(b); break; }
         if (b.aoe > 0) { this.explode(b.x, b.y, b.aoe, b.dmg, { color: b.color }); b.alive = false; break; }
         const sp = Math.hypot(b.vx, b.vy) || 1;
         this.damageZombie(z, b.dmg, (b.vx / sp) * b.kb, (b.vy / sp) * b.kb, { crit: b.crit, slow: b.slow, burn: b.burn });
         this.spawnParticle(b.x, b.y, "#aee6ff", 2, 100, 0.2, 0);
-        if (this.perks.has("explosive") && Math.random() < 0.12) this.explode(b.x, b.y, 55, b.dmg * 0.6, { silent: true, noChain: true });
+        if (this.perks.has("explosive") && this.combatRandom() < 0.12) this.explode(b.x, b.y, 55, b.dmg * 0.6, { silent: true, noChain: true });
         if (b.hitN < 24) b.hitIds[b.hitN++] = zi;
         if (b.pierce > 0) b.pierce--;
         else { b.alive = false; break; }
+      }
+      if (!b.alive) continue;
+      b.x = ox + sx * reach; b.y = oy + sy * reach;
+      if (wall.t <= 1) {
+        if (b.bounce > 0) {
+          b.x = ox + sx * Math.max(0, wall.t - 0.002);
+          b.y = oy + sy * Math.max(0, wall.t - 0.002);
+          this.reflect(b,wall.faceX);
+        } else if (b.spec !== "none") this.endBullet(b);
+        else { b.alive=false; this.spawnParticle(b.x,b.y,"#8a98a8",2,90,.2); }
       }
     }
   }
@@ -1921,7 +1987,7 @@ export class Game {
           const b = obtain(this.bullets);
           if (b) {
             b.x = t.x + Math.cos(t.aim) * 22; b.y = t.y + Math.sin(t.aim) * 22; b.fromX = b.x; b.fromY = b.y;
-            const a = t.aim + (Math.random() - 0.5) * 0.08;
+            const a = t.aim + (this.combatRandom() - 0.5) * 0.08;
             b.vx = Math.cos(a) * 820; b.vy = Math.sin(a) * 820;
             b.dmg = 11 * this.dmgMul() * (1 + this.wave * 0.04); b.pierce = 0; b.aoe = 0; b.kb = 40;
             b.color = "#ffd24d"; b.tracer = "#fff3c4"; b.shape = "tracer"; b.spec = "none"; b.life = 1.2; b.age = 0; b.hitN = 0; b.bounce = 0; b.slow = 0; b.burn = 0; b.crit = false; b.mark = false;
@@ -2055,16 +2121,16 @@ export class Game {
     if (z.boss && z.phaseT > 0) return; // invulnerable during phase change
     if (z.shieldUp && z.boss) {
       this.spawnParticle(z.x, z.y - 20, "#7de3ff", 2, 80, 0.2);
-      if (!o.dot && this.time - this.lastHitSfx > 0.08) { this.audio.sfx("empty"); this.lastHitSfx = this.time; }
+      if (!o.dot && this.time - this.lastHitSfx > 0.08) { this.audio.sfx("shield_hit"); this.lastHitSfx = this.time; }
       return;
     }
-    let final = dmg;
+    let final = dmg * bossCircuitDamage(this, z, kbx, kby);
     if (this.char.passive === "marksman" && Math.hypot(z.x - this.px, z.y - this.py) > 350) final *= 1.25;
     // riot shield: frontal hits are mostly absorbed
     if (z.kind === "riot" && (kbx !== 0 || kby !== 0)) {
       const from = Math.atan2(-kby, -kbx);
       const facing = Math.atan2(this.py - z.y, this.px - z.x);
-      if (Math.abs(angDiff(from, facing)) < 1.0) { final *= 0.22; this.spawnParticle(z.x + Math.cos(facing) * 18, z.y - 8, "#cfd8e0", 2, 120, 0.2); if (!o.noSfx && this.time - this.lastHitSfx > 0.06) { this.audio.sfx("empty"); this.lastHitSfx = this.time; } }
+      if (Math.abs(angDiff(from, facing)) < 1.0) { final *= 0.22; this.spawnParticle(z.x + Math.cos(facing) * 18, z.y - 8, "#cfd8e0", 2, 120, 0.2); if (!o.noSfx && this.time - this.lastHitSfx > 0.06) { this.audio.sfx("shield_hit"); this.lastHitSfx = this.time; } }
     }
     if (z.boss && this.perks.has("hunter")) final *= 1.15;
     if (z.boss && z.atkStage === 2 && (z.atk === "charge" || z.atk === "shield")) final *= 1.5;
@@ -2127,7 +2193,7 @@ export class Game {
     // death behaviours
     if (z.kind === "bloater") {
       this.addZone(z.x, z.y, 96, 18 + this.wave * 0.4, 5, false, "#b6ff4d", "poison");
-      for (let i = 0; i < 3; i++) En.spawnMinion(this, "crawler", z.x + (Math.random() - 0.5) * 50, z.y + (Math.random() - 0.5) * 50);
+      for (let i = 0; i < 3; i++) En.spawnMinion(this, "crawler", z.x + (this.combatRandom() - 0.5) * 50, z.y + (this.combatRandom() - 0.5) * 50);
       this.audio.sfx("explode");
     } else if (z.kind === "splitter") {
       for (let i = 0; i < 2; i++) En.spawnMinion(this, "mini", z.x + (i ? 16 : -16), z.y);
@@ -2156,26 +2222,26 @@ export class Game {
   }
 
   private healPlayer(amount: number): void {
-    this.hp = Math.min(this.maxHp, this.hp + amount);
+    this.hp = Math.min(this.maxHp, this.hp + amount * (this.campaignPath === "shelter" ? 1.22 : 1));
   }
 
   private dropLoot(z: Zombie): void {
     const lucky = this.luckMul();
     const [cmin, cmax] = z.def.coins;
-    const coins = Math.round((cmin + ((Math.random() * (cmax - cmin + 1)) | 0)) * this.coinMul()) * (z.elite ? 3 : 1);
+    const coins = Math.round((cmin + ((this.combatRandom() * (cmax - cmin + 1)) | 0)) * this.coinMul()) * (z.elite ? 3 : 1);
     const stack = Math.max(1, Math.ceil(coins / 14));
     for (let i = 0; i < Math.min(coins, 14); i++) this.dropPickup(z.x, z.y, "coin", stack);
-    if (Math.random() < Math.min(0.9, z.def.gemChance * lucky)) this.dropPickup(z.x, z.y, "gem", z.elite ? 2 : 1);
-    if (Math.random() < 0.022 * lucky * (this.perks.has("scavenger") ? 2 : 1)) this.dropPickup(z.x, z.y, "medkit", 18);
-    if (Math.random() < 0.13) this.dropPickup(z.x, z.y, "xp", z.elite ? 3 : 1 + ((Math.random() * 2) | 0));
+    if (this.combatRandom() < Math.min(0.9, z.def.gemChance * lucky)) this.dropPickup(z.x, z.y, "gem", z.elite ? 2 : 1);
+    if (this.combatRandom() < 0.022 * lucky * (this.perks.has("scavenger") ? 2 : 1)) this.dropPickup(z.x, z.y, "medkit", 18);
+    if (this.combatRandom() < 0.13) this.dropPickup(z.x, z.y, "xp", z.elite ? 3 : 1 + ((this.combatRandom() * 2) | 0));
     if (z.elite) {
-      if (Math.random() < 0.7) this.dropPickup(z.x, z.y, "gem", 1);
-      if (Math.random() < 0.18) this.dropPickup(z.x, z.y, "crate", 0);
-      if (Math.random() < 0.12) this.dropPickup(z.x, z.y, "nuke", 0);
-      if (Math.random() < 0.1) this.dropPickup(z.x, z.y, "doubler", 0);
+      if (this.combatRandom() < 0.7) this.dropPickup(z.x, z.y, "gem", 1);
+      if (this.combatRandom() < 0.18) this.dropPickup(z.x, z.y, "crate", 0);
+      if (this.combatRandom() < 0.12) this.dropPickup(z.x, z.y, "nuke", 0);
+      if (this.combatRandom() < 0.1) this.dropPickup(z.x, z.y, "doubler", 0);
     }
-    if (z.kind === "tank" && Math.random() < 0.25) this.dropPickup(z.x, z.y, "vacuum", 0);
-    if (z.kind === "medic" && Math.random() < 0.2) this.dropPickup(z.x, z.y, "medkit", 18);
+    if (z.kind === "tank" && this.combatRandom() < 0.25) this.dropPickup(z.x, z.y, "vacuum", 0);
+    if (z.kind === "medic" && this.combatRandom() < 0.2) this.dropPickup(z.x, z.y, "medkit", 18);
   }
 
   private dropBossLoot(z: Zombie): void {
@@ -2185,7 +2251,7 @@ export class Game {
     this.dropPickup(z.x + 24, z.y, "nuke", 0);
     this.dropPickup(z.x - 24, z.y, "medkit", 18);
     const gems = b.gems + Math.floor(tier / 3);
-    for (let i = 0; i < gems; i++) this.dropPickup(z.x + (Math.random() - 0.5) * 70, z.y + (Math.random() - 0.5) * 70, "gem", 1);
+    for (let i = 0; i < gems; i++) this.dropPickup(z.x + (this.combatRandom() - 0.5) * 70, z.y + (this.combatRandom() - 0.5) * 70, "gem", 1);
     const coins = Math.round(b.coins * (1 + tier * 0.25) * this.coinMul());
     const stack = Math.max(1, Math.ceil(coins / 24));
     for (let i = 0; i < Math.min(coins, 24); i++) this.dropPickup(z.x, z.y, "coin", stack);
@@ -2215,7 +2281,7 @@ export class Game {
   dropPickup(x: number, y: number, kind: PickupKind, value: number): void {
     const p = obtain(this.pickups);
     if (!p) return;
-    p.x = x + (Math.random() - 0.5) * 30; p.y = y + (Math.random() - 0.5) * 30;
+    p.x = x + (this.combatRandom() - 0.5) * 30; p.y = y + (this.combatRandom() - 0.5) * 30;
     p.kind = kind; p.value = value; p.phase = Math.random() * 6.28;
   }
 
@@ -2252,20 +2318,22 @@ export class Game {
       }
       case "xp": this.grantXp(Math.round(p.value * this.xpMul())); this.audio.sfx("xp"); break;
       case "nuke": {
+        if (this.campaignSector && this.circuitPurgeSpent) break;
+        this.circuitPurgeSpent = !!this.campaignSector;
         this.audio.sfx("nuke"); this.nukeFlash = 1; this.shake(13);
         for (const z of this.zombies) if (z.alive && !z.boss) this.killZombie(z);
         for (const b of this.ebullets) b.alive = false;
-        this.addText(this.px, this.py - 40, "پاک‌سازی کامل!", "#ff2e2e", 20);
+        this.addText(this.px, this.py - 40, this.campaignSector ? "ضربهٔ مداری!" : "پاک‌سازی کامل!", "#ff2e2e", 20);
         break;
       }
       case "vacuum": this.vacuumT = 1.6; this.audio.sfx("powerup"); this.addText(p.x, p.y, "مکش همهٔ غنائم!", "#ffd24d"); break;
       case "doubler": this.doublerT = 25; this.audio.sfx("powerup"); this.addText(p.x, p.y, "سکه ×۲ — ۲۵ ثانیه", "#ffd24d"); break;
       case "crate": {
         this.audio.sfx("crate");
-        const roll = Math.random();
+        const roll = this.combatRandom();
         if (roll < 0.36) {
           const pool = WEAPONS.filter((w) => w.id !== this.activeSlot()?.def.id);
-          const def = pool[(Math.random() * pool.length) | 0];
+          const def = pool[(this.combatRandom() * pool.length) | 0];
           this.secondary = this.makeSlot(def, true); this.usingSecondary = true;
           this.addText(p.x, p.y, def.faName + " موقت!", "#ffb02e", 17);
         } else if (roll < 0.52) { this.powerDmgT = 10; this.addText(p.x, p.y, "آسیب ×۱.۵ — ۱۰ ثانیه", "#ff6b6b"); }
@@ -2351,6 +2419,9 @@ export class Game {
     const scaled = raw ? dmg : dmg * this.scale.dmgMul * this.diff.dmg;
     const final = scaled * (1 - this.armor()) * (this.campaignSector && this.campaignRole === "guard" ? 0.92 : 1);
     this.hp -= final;
+    if (this.hp > 0 && isLowHealth(this.hp, this.maxHp) && !isLowHealth(this.hp + final, this.maxHp)) this.audio.sfx("low_hp");
+    if (this.hp <= 0) this.deathCause = src?.boss?.faName ?? (src ? "ضربهٔ دشمن نزدیک" : dot ? "منطقهٔ خطر" : "پرتابه یا حملهٔ دوربرد");
+
     this.sinceHurt = 0;
     this.dmgTakenThisWave += final;
     if (!dot) {
@@ -2422,13 +2493,13 @@ export class Game {
   // ================================================================ fx helpers
 
   spawnParticle(x: number, y: number, color: string, size: number, speed: number, life: number, grav = 0): void {
-    if (this.quality === "low" && Math.random() < 0.45) return;
+    if (this.quality === "low" && this.fxRandom() < 0.45) return;
     const p = obtain(this.particles);
     if (!p) return;
     p.x = x; p.y = y;
-    const a = Math.random() * Math.PI * 2;
-    p.vx = Math.cos(a) * speed * (0.3 + Math.random() * 0.7);
-    p.vy = Math.sin(a) * speed * (0.3 + Math.random() * 0.7) - speed * 0.25;
+    const a = this.fxRandom() * Math.PI * 2;
+    p.vx = Math.cos(a) * speed * (0.3 + this.fxRandom() * 0.7);
+    p.vy = Math.sin(a) * speed * (0.3 + this.fxRandom() * 0.7) - speed * 0.25;
     p.life = p.maxLife = life; p.size = size; p.color = color; p.grav = grav; p.shape = 0; p.rot = 0;
   }
 

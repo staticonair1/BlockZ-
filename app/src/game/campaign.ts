@@ -17,7 +17,8 @@ export const ROLES = [
 export type Role = typeof ROLES[number]["id"];
 export type Offer = { id: string; kind: "perk" | "weapon" | "stat" | "shield" | "heal"; label: string; desc: string; cost: number; icon: string; taken: boolean; ref: string };
 export interface RunSave extends Checkpoint {
-  seed: number; wave: number; role: Role; phase: "playing" | "perk" | "shop";
+  seed: number; wave: number; role: Role; phase: "playing" | "perk" | "shop" | "circuitBrief";
+  path?: CircuitPath; contract?: Contract; heat?: number; director?: number; replay?: boolean;
   x: number; y: number; usingSecondary: boolean; ammo: number; secondaryAmmo: number;
   secondaryTemp: boolean; revives: number[]; pendingShield: number; shield: number;
   dmgBoost: number; skillCd: number; dashCd: number;
@@ -31,7 +32,7 @@ const knownRole = (r: Role) => ROLES.some(x => x.id === r);
 function validRun(r: RunSave | undefined): r is RunSave {
   return !!r && Number.isInteger(r.wave) && r.wave >= 1 && r.wave <= CAMPAIGN_WAVES &&
     Number.isFinite(r.seed) && Number.isFinite(r.hp) && Number.isFinite(r.maxHp) && r.maxHp > 0 &&
-    ["playing", "shop", "perk"].includes(r.phase) && knownRole(r.role) &&
+    ["playing", "shop", "perk", "circuitBrief"].includes(r.phase) && knownRole(r.role) &&
     Array.isArray(r.choices) && Array.isArray(r.offers) && Array.isArray(r.perks) && Array.isArray(r.revives) &&
     !!r.upgrades && typeof r.upgrades === "object";
 }
@@ -73,3 +74,23 @@ export function finalBoss(id: Sector): BossDef {
   return { ...base, id: "circuit-core", faName: "هستهٔ قرنطینه", title: "آخرین گره",
     attacks: [["summon", "beam", "mines"], ["vortex", "shield", "summon", "wall"], ["vortex", "wall", "sweep", "spikes", "summon"]], desc: "گرداب، قرنطینه و موج‌های احضار" };
 }
+
+export type CircuitPath = "shelter" | "grid";
+export type Contract = "blackout" | "red" | "overheat" | "none";
+export const DIRECTIVES: Record<Sector, { signal: string; shelter: string; grid: string; ending: Record<CircuitPath, string> }> = {
+  city: { signal: "رادیو: یک خط برق مانده. درمانگاه یا خط تولید؟",
+    shelter: "درمانگاه | مداوای بهتر، خروجی کم‌خطرتر", grid: "خط تولید | شلیک قوی‌تر، تهدید بیشتر",
+    ending: {shelter:"جان بازمانده‌ها حفظ شد؛ تیم درمان راه خروج را باز کرد.",grid:"خط تولید برق گرفت؛ خاموشی ریخته‌گری قابل رفع است."} },
+  foundry: { signal: "رادیو: انرژی را به خنک‌کن‌ها بدهیم یا دستگاه پرس؟",
+    shelter: "خنک‌کن‌ها | درمان بهتر و فشار محیط کمتر", grid: "دستگاه پرس | شلیک قوی‌تر و فشار بیشتر",
+    ending: {shelter:"کوره‌ها سرد شدند. گروه فنی مسیر آزمایشگاه را پاک کرد.",grid:"پرس آخرین مانع را برداشت؛ قرنطینه از راه دور فعال شد."} },
+  lab: { signal: "رادیو: بازمانده‌ها را تخلیه کنیم یا شبکه را دوباره راه بیندازیم؟",
+    shelter: "تخلیه | منابع درمانی و فرصت فرار بیشتر", grid: "راه‌اندازی شبکه | شلیک قوی‌تر و قرنطینهٔ شدیدتر",
+    ending: {shelter:"با تخلیهٔ بازمانده‌ها موفق شدی آلودگی را جدا کنی.",grid:"شبکهٔ شهر روشن شد؛ قرنطینهٔ آزمایشگاه برقرار ماند."} },
+};
+export const CONTRACTS: { id: Contract; label: string; detail: string; reward: number }[] = [
+  {id:"blackout", label:"خاموشی", detail:"محیط تاریک‌تر؛ هشدار خطر روشن می‌ماند · سکه +۲۵٪", reward:1.25},
+  {id:"red", label:"قرنطینهٔ قرمز", detail:"راه‌بر و ایلیت بیشتر · سکه +۳۵٪", reward:1.35},
+  {id:"overheat", label:"موتور داغ", detail:"آسیب +۲۲٪؛ پس از رگبار باید مکث کنی · سکه +۲۰٪", reward:1.2},
+  {id:"none", label:"بدون قرارداد", detail:"ریتم استاندارد و سکهٔ معمولی", reward:1},
+];

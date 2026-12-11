@@ -9,11 +9,11 @@ import {
   DAILY_REWARDS, ACHIEVEMENTS, PERKS, RARITY_META, WEAPON_MAX_LEVEL, weaponLevelMul, weaponUpgradeCost, upgradeCost, xpNeed,
   type Price, type CharacterDef,
 } from "./data";
-import { CAMPAIGN_MAPS, CAMPAIGN_WAVES, ROLES, isUnlocked, sectorDef } from "./campaign";
+import { CAMPAIGN_MAPS, CAMPAIGN_WAVES, CONTRACTS, DIRECTIVES, ROLES, isUnlocked, sectorDef } from "./campaign";
 import { PROFILE_COLORS } from "./profiles";
 import { drawHumanoid, drawGunIcon } from "./sprites";
 
-const MENU_STATES = new Set(["campaign", "campaignWon", "profile", "profileNew", "profileEdit", "title", "select", "arsenal", "talents", "store", "missions", "settings"]);
+const MENU_STATES = new Set(["campaign", "campaignWon", "circuitBrief", "profile", "profileNew", "profileEdit", "title", "select", "arsenal", "talents", "store", "missions", "settings"]);
 
 export function renderScreens(ui: Ui, g: Game): void {
   const c = ui.ctx;
@@ -25,6 +25,7 @@ export function renderScreens(ui: Ui, g: Game): void {
     case "profileNew": case "profileEdit": screenProfileEdit(ui, g); break;
     case "title": screenTitle(ui, g); break;
     case "campaign": case "campaignWon": screenCampaign(ui, g); break;
+    case "circuitBrief": screenCircuitBrief(ui, g); break;
     case "select": screenSelect(ui, g); break;
     case "arsenal": screenArsenal(ui, g); break;
     case "talents": screenTalents(ui, g); break;
@@ -254,6 +255,10 @@ function screenCampaign(ui: Ui, g: Game): void {
     ui.text(done ? "شبکهٔ شهر دوباره روشن شد. کمپین کامل شد." : "باس شکست خورد؛ نقشهٔ بعد باز شد.", ui.VW / 2, y + 16,
       { align: "center", size: 16, color: "#6ee7a0", maxW: w });
     y += 41;
+    if (g.campaignSector && g.campaignPath) {
+      ui.wrap(DIRECTIVES[g.campaignSector].ending[g.campaignPath], ui.VW / 2, y + 3, w - 24, 13, "#a9bbcc", "center", 1.3);
+      y += 35;
+    }
   }
   const selected = sectorDef(g.campaignChoice);
   for (const [i, map] of CAMPAIGN_MAPS.entries()) {
@@ -283,6 +288,33 @@ function screenCampaign(ui: Ui, g: Game): void {
     }
   }
   ui.endScroll(y + 8);
+}
+
+function screenCircuitBrief(ui: Ui, g: Game): void {
+  const sector = g.campaignSector;
+  if (!sector) return;
+  const decidingStory = !g.campaignPath;
+  const top = header(ui, g, decidingStory ? "پیام رادیویی · آخرین مدار" : "Hell Generation · انتخاب اختیاری", () => g.quitToMenu(), false);
+  const {x,w} = contentBox(ui);
+  ui.beginScroll(top, ui.VH - ui.safe.b - 4);
+  let y = top + 8;
+  ui.wrap(decidingStory ? DIRECTIVES[sector].signal : "قرارداد تا پایان این نقشه فعال می‌ماند. برای اتمام داستان اجباری نیست.",
+    ui.VW / 2, y + 5, w - 16, 13, "#a9bbcc", "center", 1.4);
+  y += 44;
+  if (decidingStory) {
+    for (const id of ["shelter","grid"] as const) {
+      const [label,detail] = DIRECTIVES[sector][id].split(" | ");
+      ui.button(x,y,w,46,label,()=>g.choosePath(id),{color:id==="shelter"?"#6ee7a0":"#ffb02e",sub:detail,size:15});
+      y += 54;
+    }
+  } else {
+    // When the intermission returns after reload these offers are identical.
+    for (const c of CONTRACTS) {
+      ui.button(x,y,w,44,c.label,()=>g.chooseContract(c.id),{color:c.id==="none"?"#7de3ff":"#ff9461",sub:c.detail,size:14});
+      y += 50;
+    }
+  }
+  ui.endScroll(y+6);
 }
 
 // ================================================================ select (character + difficulty + weapon + boosters)
@@ -618,7 +650,7 @@ function screenPerk(ui: Ui, g: Game): void {
   ui.footer(54);
   const bw = Math.min(290, (VW - 30) / 2);
   ui.button(VW / 2 - bw - 6, VH - safe.b - 48, bw, 42, `🎲 بازآوری — ${g.rerollCost()} 🪙`, () => g.rerollPerks(), { color: "#3ec6ff", size: 13, enabled: g.wallet.coins >= g.rerollCost() });
-  ui.button(VW / 2 + 6, VH - safe.b - 48, bw, 42, "رد کردن (+۱۵۰ 🪙)", () => { g.wallet.coins += 150; g.perkChoices = []; g.go("shop"); g.audio.sfx("coin"); }, { color: "#3b4658", textColor: "#fff", size: 13 });
+  ui.button(VW / 2 + 6, VH - safe.b - 48, bw, 42, g.campaignSector ? "رد کردن پرک" : "رد کردن (+۱۵۰ 🪙)", () => g.skipPerk(), { color: "#3b4658", textColor: "#fff", size: 13 });
   if (g.campaignSector) ui.button(ui.safe.l + 6, ui.safe.t + 4, 82, 28, "ذخیره/خروج",
     () => g.quitToMenu(), { color: "#3b4658", textColor: "#fff", size: 11 });
 
@@ -731,6 +763,9 @@ function screenGameover(ui: Ui, g: Game): void {
   if (g.campaignSector) {
     const slot = g.campaign.sectors[g.campaignSector];
     const run = slot?.resume;
+    ui.text(g.deathCause ? `عامل شکست: ${g.deathCause}` : "از آخرین چک‌پوینت دوباره تلاش کن", VW/2, y + 8,
+      { size: 12, align:"center", color:"#ffb064", maxW: bw });
+    y += 23;
     if (run) { ui.button(bx, y, bw, bh, `تلاش از موج ${run.wave}`, () => g.continueCampaign(),
       { color: "#ffb02e", sub: "بازگشت به آخرین چک‌پوینت", size: 15 }); y += bh + 8; }
     ui.button(bx, y, bw, bh, "بازگشت به منو", () => { g.campaignSector = null; g.go("title"); }, { size: 15 });

@@ -5,7 +5,10 @@ import type { Game } from "./game";
 import { ZOMBIES, ELITE_AFFIXES, waveComposition, type ZombieKind, type EliteAffix } from "./data";
 import type { Zombie } from "./types";
 import { obtain, rr } from "./util";
+import { directorBudget, hasLatePressure, interceptAngle, interceptorOrigin, nextBeat, threatWeight } from "./battlePressure";
 import { updateBoss, initBoss } from "./bosses";
+
+const random = (g: Game) => g.campaignSector ? g.waveRandom() : Math.random();
 
 const HEAVY_CAP: Partial<Record<ZombieKind, (w: number) => number>> = {
   tank: (w) => 2 + Math.floor(w / 10), sniper: () => 3, summoner: () => 3, medic: () => 3, screamer: () => 3, shocker: () => 4, bloater: (w) => 3 + Math.floor(w / 12), riot: (w) => 5 + Math.floor(w / 8),
@@ -20,11 +23,11 @@ export function placeZombie(g: Game, z: Zombie, kind: ZombieKind, x: number, y: 
   if (g.mutator === "swarm") hp *= 0.7;
   z.maxHp = z.hp = hp;
   z.shieldHp = 0;
-  z.speed = def.speed * speedMul * (0.9 + Math.random() * 0.2) * (g.mutator === "bloodmoon" ? 1.25 : 1) * (g.char.passive === "evade" ? 0.94 : 1);
-  z.dmgMul = 1; z.hitCd = 0.4; z.shootCd = 1 + Math.random() * 2; z.flash = 0; z.phase = Math.random() * 6.28;
+  z.speed = def.speed * speedMul * (0.9 + random(g) * 0.2) * (g.mutator === "bloodmoon" ? 1.25 : 1) * (g.char.passive === "evade" ? 0.94 : 1);
+  z.dmgMul = 1; z.hitCd = 0.4; z.shootCd = 1 + random(g) * 2; z.flash = 0; z.phase = random(g) * 6.28;
   z.spawnT = g.mutator === "fog" ? 0.15 : 0.6; z.kbx = 0; z.kby = 0; z.mode = 0; z.bs = 0; z.angle = 0; z.shieldUp = false; z.fuseT = 0;
   z.stunT = 0; z.slowT = 0; z.slowMul = 1; z.burnT = 0; z.burnDps = 0; z.buffT = 0; z.revived = false; z.resurge = false;
-  z.aiState = 0; z.aiT = 1 + Math.random() * 2.5; z.aiA = Math.random() * 6.28; z.tx = 0; z.ty = 0; z.strafe = Math.random() < 0.5 ? -1 : 1;
+  z.aiState = 0; z.aiT = 1 + random(g) * 2.5; z.aiA = random(g) * 6.28; z.tx = 0; z.ty = 0; z.strafe = random(g) < 0.5 ? -1 : 1;
   z.alpha = 1; z.trailT = 0; z.facing = 0; z.hitFlag = 0;
   z.bphase = 1; z.atk = null; z.atkStage = 0; z.atkT = 0; z.atkDur = 0; z.atkN = 0; z.lastAtk = null; z.nextT = 2; z.phaseT = 0; z.vx = 0; z.vy = 0; z.auxT = 0;
 }
@@ -32,7 +35,7 @@ export function placeZombie(g: Game, z: Zombie, kind: ZombieKind, x: number, y: 
 function makeElite(g: Game, z: Zombie): void {
   const keys = Object.keys(ELITE_AFFIXES) as EliteAffix[];
   z.elite = true;
-  z.affix = keys[(Math.random() * keys.length) | 0];
+  z.affix = keys[(random(g) * keys.length) | 0];
   z.maxHp = z.hp = z.maxHp * 2.6;
   z.dmgMul = 1.4;
   if (z.affix === "swift") z.speed *= 1.35;
@@ -48,11 +51,11 @@ function aliveOfKind(g: Game, kind: ZombieKind): number {
 }
 
 function pickKind(g: Game): ZombieKind {
-  const comp = waveComposition(g.wave, g.theme);
+  const comp = waveComposition(g.wave, g.theme).map(c => ({...c, weight: c.weight * threatWeight(g, c.kind)}));
   for (let tries = 0; tries < 4; tries++) {
     let total = 0;
     for (const c of comp) total += c.weight;
-    let r = Math.random() * total, kind: ZombieKind = "walker";
+    let r = random(g) * total, kind: ZombieKind = "walker";
     for (const c of comp) { r -= c.weight; if (r <= 0) { kind = c.kind; break; } }
     const cap = HEAVY_CAP[kind];
     if (!cap || aliveOfKind(g, kind) < cap(g.wave)) return kind;
@@ -62,29 +65,37 @@ function pickKind(g: Game): ZombieKind {
 
 type Pattern = "edge" | "side" | "ring" | "corner";
 
-function spawnPos(g: Game, pattern: Pattern, side: number): { x: number; y: number } {
+function spawnPos(g: Game, pattern: Pattern, side: number): { x: number; y: number } | null {
   const m = 46;
+  const rand = (a: number,b: number) => a + random(g) * (b - a);
   for (let tries = 0; tries < 8; tries++) {
     let x = 0, y = 0;
     if (pattern === "ring") {
-      const a = Math.random() * Math.PI * 2, r = rr(520, 760);
+      const a = random(g) * Math.PI * 2, r = rand(520, 760);
       x = g.px + Math.cos(a) * r; y = g.py + Math.sin(a) * r;
     } else if (pattern === "corner") {
       const cx = side % 2 === 0 ? m : g.aw - m, cy = side < 2 ? m : g.ah - m;
-      x = cx + rr(-120, 120); y = cy + rr(-120, 120);
+      x = cx + rand(-120, 120); y = cy + rand(-120, 120);
     } else {
-      const s = pattern === "side" ? side : (Math.random() * 4) | 0;
-      if (s === 0) { x = rr(m, g.aw - m); y = m; }
-      else if (s === 1) { x = g.aw - m; y = rr(m, g.ah - m); }
-      else if (s === 2) { x = rr(m, g.aw - m); y = g.ah - m; }
-      else { x = m; y = rr(m, g.ah - m); }
+      const s = pattern === "side" ? side : (random(g) * 4) | 0;
+      if (s === 0) { x = rand(m, g.aw - m); y = m; }
+      else if (s === 1) { x = g.aw - m; y = rand(m, g.ah - m); }
+      else if (s === 2) { x = rand(m, g.aw - m); y = g.ah - m; }
+      else { x = m; y = rand(m, g.ah - m); }
     }
     x = Math.max(m, Math.min(g.aw - m, x)); y = Math.max(m, Math.min(g.ah - m, y));
     if (Math.hypot(x - g.px, y - g.py) < 430) continue;
     if (g.hitObstacle(x, y, 26)) continue;
     return { x, y };
   }
-  const a = Math.random() * Math.PI * 2;
+  if (hasLatePressure(g)) {
+    // Defer this pack if every valid region is blocked instead of spawning in contact.
+    for (const [x,y] of [[m,m],[g.aw-m,m],[g.aw-m,g.ah-m],[m,g.ah-m],[g.aw/2,m],[g.aw/2,g.ah-m]]) {
+      if (Math.hypot(x-g.px,y-g.py)>=430 && !g.hitObstacle(x,y,28)) return {x,y};
+    }
+    return null;
+  }
+  const a = random(g) * Math.PI * 2;
   return { x: Math.max(m, Math.min(g.aw - m, g.px + Math.cos(a) * 600)), y: Math.max(m, Math.min(g.ah - m, g.py + Math.sin(a) * 600)) };
 }
 
@@ -96,28 +107,43 @@ export function updateSpawning(g: Game, dt: number): void {
   for (const z of g.zombies) if (z.alive) alive++;
   const cap = Math.min(125, 38 + g.wave * 2.6);
   if (alive >= cap) { g.spawnT = 0.25; return; }
+  if (hasLatePressure(g)) nextBeat(g);
+  const budget = directorBudget(g);
+  const cutoff = interceptorOrigin(g);
+  const rand = (a: number,b: number) => a + random(g) * (b - a);
   const horde = g.waveKind === "horde";
-  let pack = Math.min(g.zombiesLeft, 2 + ((Math.random() * (horde ? 7 : 4)) | 0));
-  const pr = Math.random();
+  let pack = Math.min(g.zombiesLeft, Math.max(1, 2 + budget.pack + ((random(g) * (horde ? 7 : 4)) | 0)));
+  const pr = random(g);
   const pattern: Pattern = pr < 0.38 ? "edge" : pr < 0.62 ? "side" : pr < 0.84 ? "ring" : "corner";
-  const side = (Math.random() * 4) | 0;
-  const herdKind = Math.random() < 0.5 ? pickKind(g) : null;
-  if (herdKind === "swarmer") pack = Math.min(g.zombiesLeft, pack * 3);
-  const center = spawnPos(g, pattern, side);
+  const side = (random(g) * 4) | 0;
+  const herdKind = random(g) < 0.5 ? pickKind(g) : null;
+  if (herdKind === "swarmer" && !cutoff) pack = Math.min(g.zombiesLeft, pack * 3);
+  if (cutoff) pack = Math.min(pack, 3);
+  if (hasLatePressure(g)) pack = Math.min(pack, cap - alive);
+  const center = cutoff ?? spawnPos(g, pattern, side);
+  if (!center) { g.spawnT = 0.35; return; }
+  let spawned = 0;
   for (let i = 0; i < pack; i++) {
+    const spread = cutoff ? 32 : 70;
+    let p = cutoff || pattern === "ring" || herdKind ? {x:center.x+rand(-spread,spread), y:center.y+rand(-spread,spread)} : spawnPos(g, pattern, side);
+    if (!p) continue;
+    p = { x: Math.max(40, Math.min(g.aw - 40, p.x)), y: Math.max(40, Math.min(g.ah - 40, p.y)) };
+    if (hasLatePressure(g) && (Math.hypot(p.x-g.px,p.y-g.py)<425 || g.hitObstacle(p.x,p.y,26))) p = center;
     const z = obtain(g.zombies);
     if (!z) break;
-    let kind: ZombieKind = herdKind ?? pickKind(g);
-    const wantElite = g.eliteQueue > 0 || (g.wave >= 6 && Math.random() < Math.min(0.2, 0.05 + g.wave * 0.004) * (g.mutator === "frenzy" ? 2.4 : 1));
+    let kind: ZombieKind = cutoff ? (i === 0 && g.wave >= 30 ? "leaper" : "runner") : herdKind ?? pickKind(g);
+    spawned++;
+    const wantElite = g.eliteQueue > 0 || (g.wave >= 6 && random(g) < Math.min(0.2, 0.05 + g.wave * 0.004) * (g.mutator === "frenzy" ? 2.4 : 1));
     if (g.eliteQueue > 0) { g.eliteQueue--; if (kind === "swarmer" || kind === "mini") kind = "brute"; }
-    const p = pattern === "ring" || herdKind ? { x: center.x + rr(-70, 70), y: center.y + rr(-70, 70) } : spawnPos(g, pattern, side);
     placeZombie(g, z, kind, Math.max(40, Math.min(g.aw - 40, p.x)), Math.max(40, Math.min(g.ah - 40, p.y)), g.scale.hpMul, g.scale.speedMul);
-    if (wantElite && kind !== "swarmer" && kind !== "mini") makeElite(g, z);
+    if (cutoff) { z.spawnT = Math.max(z.spawnT, 0.85); z.strafe = 1; }
+    if (!cutoff && wantElite && kind !== "swarmer" && kind !== "mini") makeElite(g, z);
     if (g.mutator === "resurge") z.resurge = true;
   }
-  g.zombiesLeft -= pack;
+  g.zombiesLeft -= spawned;
+  if (cutoff && spawned) g.toast("⚠ فشار از جناح", "#ffd24d");
   const base = Math.max(0.28, 1.35 - g.wave * 0.04) / g.diff.spawn;
-  g.spawnT = base * (horde ? 0.6 : 1) * (0.8 + Math.random() * 0.5);
+  g.spawnT = base * budget.pace * (horde ? 0.6 : 1) * (0.8 + random(g) * 0.5);
 }
 
 export function spawnMinion(g: Game, kind: ZombieKind, x: number, y: number, hpScale = 1): Zombie | null {
@@ -261,11 +287,8 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
     case "runner": case "crawler": {
       // curved flanking approach
       const w = dist > 150 ? Math.sin(z.phase * 0.12 + z.aiA) * 0.6 : 0;
-      if (g.perimeterPressure > 3 && dist > 145 && z.strafe > 0) {
-        const lx = Math.max(100, Math.min(g.aw - 100, g.px + g.pvx * 0.8));
-        const ly = Math.max(100, Math.min(g.ah - 100, g.py + g.pvy * 0.8));
-        step(z, Math.atan2(ly - z.y, lx - z.x), spd, dt);
-      } else step(z, toPlayer + w, spd, dt);
+      const angle = interceptAngle(g, z.kind, z.strafe, z.x, z.y, dist, z.aiA);
+      step(z, angle ?? toPlayer + w, spd, dt);
       break;
     }
     case "swarmer": case "mini": {
@@ -276,7 +299,8 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
     case "leaper": {
       z.aiT -= dt;
       if (z.aiState === 0) {
-        step(z, toPlayer + Math.sin(z.phase * 0.1) * 0.35, spd, dt);
+        const angle = interceptAngle(g, z.kind, z.strafe, z.x, z.y, dist, z.aiA);
+        step(z, angle ?? toPlayer + Math.sin(z.phase * 0.1) * 0.35, spd, dt);
         if (dist < 300 && dist > 110 && z.aiT <= 0) { z.aiState = 1; z.aiT = 0.55; z.angle = toPlayer; z.tx = g.px; z.ty = g.py; }
       } else if (z.aiState === 1) {
         z.angle = toPlayer; // keeps tracking until the last moment
@@ -286,7 +310,7 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
         step(z, z.angle, 600, dt);
         if (dist < z.def.radius + 24 && z.hitCd <= 0) { z.hitCd = 0.9; g.hurtPlayer(z.def.damage * 1.15, Math.cos(z.angle), Math.sin(z.angle), z); }
         if (z.aiT <= 0) { z.aiState = 3; z.aiT = 0.5; for (let i = 0; i < 6; i++) g.spawnParticle(z.x, z.y, "#9fe9e0", 3, 120, 0.4, 60); }
-      } else if (z.aiT <= 0) { z.aiState = 0; z.aiT = 2 + Math.random() * 1.6; }
+      } else if (z.aiT <= 0) { z.aiState = 0; z.aiT = 2 + random(g) * 1.6; }
       break;
     }
     case "screamer": {
@@ -316,7 +340,7 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
         if (z.aiT <= 0 && dist < 380) { z.aiState = 1; z.aiT = 0.65; z.angle = toPlayer; }
       } else {
         step(z, z.angle, spd * 2.6, dt);
-        if (z.aiT <= 0) { z.aiState = 0; z.aiT = 2.4 + Math.random() * 1.5; z.strafe = -z.strafe; }
+        if (z.aiT <= 0) { z.aiState = 0; z.aiT = 2.4 + random(g) * 1.5; z.strafe = -z.strafe; }
       }
       break;
     }
@@ -379,7 +403,7 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
       if (z.shootCd <= 0 && dist < 420) {
         z.shootCd = Math.max(1.3, 2.6 - g.wave * 0.04);
         g.fireArcPoison(z.x, z.y, g.px + rr(-30, 30), g.py + rr(-30, 30), 7);
-        if (g.wave >= 12 && Math.random() < 0.4) g.fireArcPoison(z.x, z.y, g.px + rr(-90, 90), g.py + rr(-90, 90), 7);
+        if (g.wave >= 12 && random(g) < 0.4) g.fireArcPoison(z.x, z.y, g.px + rr(-90, 90), g.py + rr(-90, 90), 7);
       }
       break;
     }
