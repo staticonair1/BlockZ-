@@ -5,11 +5,12 @@ import { waveVariant, type Variant } from "./sectorVariants";
 import type { Game } from "./game";
 import { ZOMBIES, ELITE_AFFIXES, waveComposition, type ZombieKind, type EliteAffix } from "./data";
 import type { Zombie } from "./types";
-import { obtain, rr } from "./util";
+import { obtain } from "./util";
 import { allowRangedThreat, directorBudget, hasLatePressure, interceptAngle, interceptorOrigin, nextBeat, threatWeight } from "./battlePressure";
 import { updateBoss, initBoss } from "./bosses";
 
 const random = (g: Game) => g.campaignSector ? g.waveRandom() : Math.random();
+const rr = (g:Game,a:number,b:number) => a+(b-a)*random(g);
 
 // State follows the pooled enemy instance only until its next spawn.
 const variants = new WeakMap<Zombie,{v:Variant;cd:number;warn:number;x:number;y:number}>();
@@ -157,6 +158,7 @@ export function updateSpawning(g: Game, dt: number): void {
       z.def = {...z.def, faName:twist.label, colors:{...z.def.colors,eye:twist.tone,cloth:twist.tone}};
       z.spawnT=Math.max(z.spawnT,0.9);
       g.toast(`دشمن ویژه: ${twist.label}`,twist.tone);
+      g.audio.variantNotice(twist.id);
     }
     if (cutoff) { z.spawnT = Math.max(z.spawnT, 0.85); z.strafe = 1; }
     if (!variants.has(z) && !cutoff && wantElite && kind !== "swarmer" && kind !== "mini") makeElite(g, z);
@@ -203,7 +205,7 @@ export function updateMutator(g: Game, dt: number): void {
     g.toxicT -= dt;
     if (g.toxicT <= 0) {
       g.toxicT = 1.1;
-      const tx = g.px + rr(-380, 380), ty = g.py + rr(-300, 300);
+      const tx = g.px + rr(g, -380, 380), ty = g.py + rr(g, -300, 300);
       const x = Math.max(60, Math.min(g.aw - 60, tx)), y = Math.max(60, Math.min(g.ah - 60, ty));
       g.fireArcPoison(x, y - 420, x, y, 0);
     }
@@ -501,8 +503,8 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
       z.shootCd -= dt;
       if (z.shootCd <= 0 && dist < 420) {
         z.shootCd = Math.max(1.3, 2.6 - g.wave * 0.04);
-        g.fireArcPoison(z.x, z.y, g.px + rr(-30, 30), g.py + rr(-30, 30), 7);
-        if (g.wave >= 12 && random(g) < 0.4) g.fireArcPoison(z.x, z.y, g.px + rr(-90, 90), g.py + rr(-90, 90), 7);
+        g.fireArcPoison(z.x, z.y, g.px + rr(g, -30, 30), g.py + rr(g, -30, 30), 7);
+        if (g.wave >= 12 && random(g) < 0.4) g.fireArcPoison(z.x, z.y, g.px + rr(g, -90, 90), g.py + rr(g, -90, 90), 7);
       }
       break;
     }
@@ -531,7 +533,7 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
         let alive = 0; for (const o of g.zombies) if (o.alive) alive++;
         if (alive < (hasLatePressure(g) ? 75 : 105)) {
           const n = 2 + (g.wave >= 20 && (!g.campaignSector || g.perimeterPressure > 3) ? 1 : 0);
-          for (let i = 0; i < n; i++) spawnMinion(g, g.wave >= 15 && i === 0 ? "runner" : "walker", z.x + rr(-40, 40), z.y + rr(-40, 40), 0.7);
+          for (let i = 0; i < n; i++) spawnMinion(g, g.wave >= 15 && i === 0 ? "runner" : "walker", z.x + rr(g, -40, 40), z.y + rr(g, -40, 40), 0.7);
           for (let i = 0; i < 10; i++) g.spawnParticle(z.x, z.y, "#e14dff", 3, 120, 0.5);
         }
       }

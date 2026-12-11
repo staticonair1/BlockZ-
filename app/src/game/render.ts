@@ -22,11 +22,17 @@ export function getUi(): Ui { return ui; }
 interface DrawItem { y: number; t: number; o: unknown }
 const items: DrawItem[] = [];
 for (let i = 0; i < 260; i++) items.push({ y: 0, t: 0, o: null });
+const drawOrder:DrawItem[]=[];
+const byDepth=(a:DrawItem,b:DrawItem)=>a.y-b.y;
+let crowdedScene=false;
 
 export function render(ctx: CanvasRenderingContext2D, g: Game, _dt: number): void {
   void _dt;
   const W = window.innerWidth, H = window.innerHeight;
-  setFastSprites(g.lowFx());
+  let visible=0;
+  for(const z of g.zombies){if(z.alive&&vis(g,z.x,z.y,80)&&++visible>=38)break;}
+  crowdedScene=visible>=38;
+  setFastSprites(g.lowFx()||crowdedScene);
   ctx.fillStyle = "#07090d";
   ctx.fillRect(0, 0, W, H);
   const inRun = g.state === "playing" || g.state === "paused" || g.state === "perk" || g.state === "shop" || g.state === "circuitBrief" || g.state === "gameover";
@@ -90,7 +96,7 @@ function renderWorld(ctx: CanvasRenderingContext2D, g: Game, W: number, H: numbe
   // pickups
   for (const p of g.pickups) {
     if (!p.alive || !vis(g, p.x, p.y, 30)) continue;
-    shadow(ctx, p.x, p.y + 8, 9, 0.2);
+    if (!crowdedScene) shadow(ctx, p.x, p.y + 8, 9, 0.2);
     switch (p.kind) {
       case "coin": drawCoin(ctx, p.x, p.y, p.phase); break;
       case "gem": drawGem(ctx, p.x, p.y, p.phase); break;
@@ -117,8 +123,9 @@ function renderWorld(ctx: CanvasRenderingContext2D, g: Game, W: number, H: numbe
     for (const t of g.turrets) if (t.alive && n < items.length) { const it = items[n++]; it.y = t.y; it.t = 2; it.o = t; }
   }
   if (inRun && g.primary && n < items.length) { const it = items[n++]; it.y = g.py; it.t = 1; it.o = null; }
-  const sub = items.slice(0, n).sort((a, b) => a.y - b.y);
-  for (const it of sub) {
+  drawOrder.length=n; for(let i=0;i<n;i++)drawOrder[i]=items[i];
+  drawOrder.sort(byDepth);
+  for (const it of drawOrder) {
     if (it.t === 0) drawZombie(ctx, g, it.o as Zombie);
     else if (it.t === 1) drawPlayer(ctx, g);
     else { const t = it.o as { x: number; y: number; aim: number }; drawTurret(ctx, t.x, t.y, t.aim, g.time); }
@@ -149,9 +156,12 @@ function renderWorld(ctx: CanvasRenderingContext2D, g: Game, W: number, H: numbe
   // beams
   for (const b of g.beams) if (b.alive) drawBeamFx(ctx, b.x1, b.y1, b.x2, b.y2, b.life, b.maxLife, b.color, b.width);
 
-  // particles
+  // Only decorative particles are capped. Attack warnings, enemies and shots are kept.
+  let seenParticles=0,particleLimit=g.lowFx()?55:crowdedScene?95:220;
   for (const p of g.particles) {
+    if (seenParticles>=particleLimit)break;
     if (!p.alive || !vis(g, p.x, p.y, 20)) continue;
+    seenParticles++;
     const a = Math.max(0, p.life / p.maxLife);
     if (p.shape === 2) {
       ctx.globalAlpha = a * 0.45; ctx.fillStyle = "#c8ced8";
@@ -166,9 +176,12 @@ function renderWorld(ctx: CanvasRenderingContext2D, g: Game, W: number, H: numbe
   }
   ctx.globalAlpha = 1;
 
-  // floating texts
+  // Floating text (not critical HUD or arena warnings)
+  let floatCount=0;
   for (const t of g.texts) {
+    if(crowdedScene && floatCount>25) break;
     if (!t.alive || !vis(g, t.x, t.y, 60)) continue;
+    floatCount++;
     const a = Math.min(1, t.life * 2.2);
     ctx.globalAlpha = a;
     ctx.font = `bold ${t.size}px ${FONT}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";

@@ -11,7 +11,7 @@ export function waveVariant(wave:number,sector:Sector):Variant|null {
  if(wave===99)return prime;
  if(wave%5===0 || wave<23)return null;
  const eligible=all.filter(x=>x.from<=wave);
- if(all.some(x=>x.from===wave))return eligible.at(-1)!;
+ if(all.some(x=>x.from===wave))return eligible[eligible.length - 1]!;
  if(wave%4!==3 && wave%6!==5)return null;
  const offset=sector==="city"?0:sector==="foundry"?1:2;
  return eligible[(offset+wave)%eligible.length]??null;

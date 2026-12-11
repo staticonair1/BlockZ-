@@ -3,11 +3,15 @@
  * is synthesized at runtime. Mute state persists in localStorage.
  */
 
+import { pitchHz, scoreFor, type MusicSector } from "./circuitMusic";
+import { RADIO_CLIPS, type RadioBeat, type RadioClip } from "./circuitRadio";
+
 export type SfxId =
   | "shoot_pistol" | "shoot_shotgun" | "shoot_smg" | "shoot_railgun" | "shoot_plasma"
   | "shoot_flame" | "shoot_minigun" | "shoot_crossbow" | "shoot_grenade" | "shoot_tesla" | "shoot_laser"
   | "shoot_revolver" | "shoot_void" | "shoot_saw" | "shoot_cryo" | "shoot_toxin"
   | "shield_hit" | "crit_hit" | "low_hp" | "boss_phase" | "boss_grid" | "boss_forge" | "boss_lab"
+  | "radio_chirp" | "variant_cut" | "variant_ash" | "variant_echo" | "variant_frost" | "variant_lock"
   | "zombie_hit" | "zombie_die" | "player_hurt" | "reload" | "empty"
   | "coin" | "gem" | "powerup" | "heal" | "xp"
   | "upgrade" | "ui" | "wave" | "boss" | "dash" | "crate"
@@ -30,6 +34,21 @@ interface Tone { type: OscillatorType; f0: number; f1: number; dur: number; gain
 
 const SFX: Record<SfxId, Tone[]> = {
   fuse: [{ type: "square", f0: 900, f1: 1500, dur: 0.18, gain: 0.12 }, { type: "square", f0: 900, f1: 1500, dur: 0.18, gain: 0.1, delay: 0.2 }],
+  radio_chirp: [
+    { type: "triangle", f0: 620, f1: 660, dur: 0.06, gain: 0.12 },
+    { type: "triangle", f0: 850, f1: 880, dur: 0.07, delay: 0.07, gain: 0.12 },
+  ],
+  variant_cut: [{ type: "triangle", f0: 240, f1: 680, dur: 0.18, gain: 0.18 }],
+  variant_ash: [{ type: "sawtooth", f0: 210, f1: 72, dur: 0.28, gain: 0.13 }],
+  variant_echo: [
+    { type: "sine", f0: 690, f1: 300, dur: 0.21, gain: 0.15 },
+    { type: "sine", f0: 460, f1: 220, dur: 0.13, gain: 0.09, delay: 0.14 },
+  ],
+  variant_frost: [{ type: "triangle", f0: 1220, f1: 630, dur: 0.17, gain: 0.15 }],
+  variant_lock: [
+    { type: "square", f0: 192, f1: 96, dur: 0.15, gain: 0.13 },
+    { type: "square", f0: 192, f1: 84, dur: 0.17, gain: 0.11, delay: 0.17 },
+  ],
   shoot_revolver: [
     { type: "sawtooth", f0: 380, f1: 85, dur: 0.13, gain: 0.25 },
     { type: "triangle", f0: 100, f1: 55, dur: 0.17, gain: 0.19, delay: 0.012 },
@@ -209,17 +228,23 @@ export class AudioSystem {
   musicOn = true;
   private lastPlay: Partial<Record<SfxId, number>> = {};
   private wantMusic = -1;
+  private wantSector: MusicSector | null = null;
+  private playingMusic = "";
+  private radioToken = 0;
+  private voice: AudioBufferSourceNode | null = null;
+  private readonly radioCache = new Map<RadioClip, AudioBuffer>();
 
   setFlags(sfx: boolean, music: boolean, sfxVolume = this.sfxVolume, musicVolume = this.musicVolume): void {
     this.sfxOn = sfx;
     this.sfxVolume = audioVolume(sfxVolume);
     this.musicVolume = audioVolume(musicVolume);
     if (this.ctx && this.sfxGain) this.sfxGain.gain.setTargetAtTime(sfx ? this.sfxVolume : 0, this.ctx.currentTime, 0.02);
-    if (this.ctx && this.musicGain) this.musicGain.gain.setTargetAtTime(0.5 * this.musicVolume, this.ctx.currentTime, 0.02);
+    if (this.ctx && this.musicGain) this.musicGain.gain.setTargetAtTime(this.musicBusLevel(), this.ctx.currentTime, 0.02);
+    if (!sfx || this.sfxVolume === 0) this.stopRadio();
     const was = this.musicOn;
     this.musicOn = music;
     if (!music) this.stopMusic();
-    else if (!was && this.wantMusic >= 0) this.startMusic(this.wantMusic);
+    else if (!was && this.wantMusic >= 0) this.startMusic(this.wantMusic, this.wantSector);
   }
 
   private readonly unlock = () => { this.ensureCtx(); this.detachUnlock(); };
@@ -240,6 +265,8 @@ export class AudioSystem {
     this.disposed = true;
     this.detachUnlock();
     this.stopMusic();
+    this.stopRadio();
+    this.radioCache.clear();
     this.sfxGain?.disconnect();
     this.sfxGain = null;
     this.master?.disconnect();
@@ -267,6 +294,7 @@ export class AudioSystem {
   toggleMute(): boolean {
     this.muted = !this.muted;
     writeMuted(this.muted);
+    if (this.muted) this.stopRadio();
     if (this.master) this.master.gain.value = this.muted ? 0 : 0.5;
     return this.muted;
   }
@@ -295,70 +323,111 @@ export class AudioSystem {
     }
   }
 
+  variantNotice(id: string): void {
+    const cue: SfxId | undefined = ({
+      pursuer: "variant_cut", ashkeeper: "variant_ash", echo: "variant_echo",
+      "cold-seal": "variant_frost", "last-lock": "variant_lock",
+    } as Record<string, SfxId>)[id];
+    if (cue) this.sfx(cue);
+  }
+
+  private musicBusLevel(): number { return this.musicVolume * (this.voice ? 0.18 : 0.5); }
+
+  /** Queued decode is invalidated on pause/leave or whenever a newer message starts. */
+  stopRadio(): void {
+    this.radioToken++;
+    if (this.voice) {
+      this.voice.onended = null;
+      try { this.voice.stop(); } catch { /* the clip already finished */ }
+      this.voice.disconnect();
+      this.voice = null;
+    }
+    if (this.ctx && this.musicGain) this.musicGain.gain.setTargetAtTime(this.musicBusLevel(), this.ctx.currentTime, 0.075);
+  }
+
+  radio(sector: MusicSector, beat: RadioBeat): void {
+    if (this.disposed || this.muted || !this.sfxOn || this.sfxVolume === 0) return;
+    this.stopRadio();
+    const key: RadioClip = `${sector}_${beat}`;
+    const token = this.radioToken;
+    const ctx = this.ensureCtx();
+    this.sfx("radio_chirp");
+    const play = (buffer: AudioBuffer) => {
+      if (token !== this.radioToken || this.disposed || !this.sfxGain || ctx.state === "closed") return;
+      const voice = ctx.createBufferSource();
+      voice.buffer = buffer;
+      voice.connect(this.sfxGain);
+      this.voice = voice;
+      voice.onended = () => { if (this.voice === voice) this.stopRadio(); };
+      if (this.musicGain) this.musicGain.gain.setTargetAtTime(this.musicBusLevel(), ctx.currentTime, 0.04);
+      voice.start(ctx.currentTime + 0.16);
+    };
+    const cached = this.radioCache.get(key);
+    if (cached) { play(cached); return; }
+    const bytes = Uint8Array.from(atob(RADIO_CLIPS[sector][beat]), x => x.charCodeAt(0));
+    // Captions remain the fallback when the browser cannot unlock/decode audio.
+    void ctx.decodeAudioData(bytes.buffer).then(buffer => {
+      if (token !== this.radioToken || this.disposed) return;
+      this.radioCache.set(key, buffer);
+      play(buffer);
+    }).catch(() => undefined);
+  }
+
   /**
-   * Adaptive music: a dark 4-on-the-floor pulse whose layers thicken with intensity
-   * (0 = title/menu, 1 = normal waves, 2 = boss). Runs on a timer so it survives
-   * without the game loop.
+   * Source-only score. Sector, pace, melody and meter vary; the pulse continues
+   * across ordinary waves instead of restarting on every spawn.
    */
-  startMusic(intensity: number): void {
+  startMusic(intensity: number, sector: MusicSector | null = null): void {
     this.wantMusic = intensity;
+    this.wantSector = sector;
+    if (intensity === 0) this.stopRadio();
     if (this.disposed || !this.musicOn) return;
+    const score = scoreFor(sector);
+    const key = `${sector ?? "free"}/${intensity}`;
+    if (this.playingMusic === key && this.musicGain) return;
     const ctx = this.ensureCtx();
     if (!this.master) return;
     this.stopMusic();
+    this.playingMusic = key;
     this.musicGain = ctx.createGain();
-    this.musicGain.gain.value = 0.5 * this.musicVolume;
+    this.musicGain.gain.value = this.musicBusLevel();
     this.musicGain.connect(this.master);
     this.musicStep = 0;
-    const bpm = intensity >= 2 ? 140 : intensity === 1 ? 120 : 90;
-    const stepDur = 60 / bpm / 2; // eighth notes
-    const bassNotes = intensity >= 2 ? [55, 55, 65.4, 49] : [55, 55, 58.3, 49]; // A1 A1 C2 G1
+    const bpm = intensity >= 2 ? score.tempo + 18 : intensity === 1 ? score.tempo : 86;
+    const stepDur = 60 / bpm / 2;
+    const note = (type: OscillatorType, hz: number, gain: number, dur: number, slide?: number) => {
+      if (!this.musicGain) return;
+      const t = ctx.currentTime, osc = ctx.createOscillator(), env = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(hz, t);
+      if (slide) osc.frequency.exponentialRampToValueAtTime(slide, t + dur);
+      env.gain.setValueAtTime(gain, t);
+      env.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      osc.connect(env).connect(this.musicGain);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    };
     const tick = () => {
       if (this.disposed || !this.ctx || !this.musicGain) return;
-      const t = this.ctx.currentTime;
-      const s = this.musicStep++;
-      // bass pulse every beat
-      if (s % 2 === 0) {
-        const osc = this.ctx.createOscillator();
-        const env = this.ctx.createGain();
-        osc.type = "triangle";
-        osc.frequency.value = bassNotes[(s / 2) % bassNotes.length];
-        env.gain.setValueAtTime(0.14, t);
-        env.gain.exponentialRampToValueAtTime(0.001, t + stepDur * 1.8);
-        osc.connect(env).connect(this.musicGain);
-        osc.start(t);
-        osc.stop(t + stepDur * 2);
+      const step = this.musicStep++, pos = step % score.steps;
+      const beat = Math.floor(step / 2), i = beat % score.bassMidi.length;
+      const bass = pitchHz(score.bassMidi[i]);
+      const lead = pitchHz(score.melodyMidi[(Math.floor(step / 3) + Math.floor(step / score.steps)) % score.melodyMidi.length]);
+      if (pos % 2 === 0) note("triangle", bass, intensity ? 0.13 : 0.085, stepDur * 1.65);
+      if (intensity > 0) {
+        if (sector === "foundry" && (pos % 4 === 0 || pos % 8 === 5)) note("square", 157, 0.027, 0.08, 70);
+        if (sector === "lab" && pos % 3 === 1) note("sine", lead * 2, 0.037, stepDur * 2.7);
+        if (sector === "city" && (pos === 2 || pos === 10)) note("sine", lead, 0.072, stepDur * 2.5);
+        if (pos % 2 === 1 && (sector !== "city" || intensity === 2)) note("square", sector === "foundry" ? 3400 : 5500, 0.021, 0.035);
       }
-      // hat on off-beats at higher intensity
-      if (intensity >= 1 && s % 2 === 1) {
-        const osc = this.ctx.createOscillator();
-        const env = this.ctx.createGain();
-        osc.type = "square";
-        osc.frequency.value = 6000;
-        env.gain.setValueAtTime(0.035, t);
-        env.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
-        osc.connect(env).connect(this.musicGain);
-        osc.start(t);
-        osc.stop(t + 0.05);
-      }
-      // tense arp at boss intensity
-      if (intensity >= 2 && s % 4 === 2) {
-        const osc = this.ctx.createOscillator();
-        const env = this.ctx.createGain();
-        osc.type = "sawtooth";
-        osc.frequency.value = 220 * Math.pow(2, (s % 16) / 24);
-        env.gain.setValueAtTime(0.05, t);
-        env.gain.exponentialRampToValueAtTime(0.001, t + stepDur * 3);
-        osc.connect(env).connect(this.musicGain);
-        osc.start(t);
-        osc.stop(t + stepDur * 3 + 0.02);
-      }
+      if (intensity >= 2 && pos % 3 === 0) note(score.texture, lead, 0.052, stepDur * 1.8);
       this.musicTimer = window.setTimeout(tick, stepDur * 1000);
     };
     tick();
   }
 
   stopMusic(): void {
+    this.playingMusic = "";
     if (this.musicTimer !== null) {
       clearTimeout(this.musicTimer);
       this.musicTimer = null;

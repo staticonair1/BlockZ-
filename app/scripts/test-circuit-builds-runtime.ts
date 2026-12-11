@@ -1,0 +1,37 @@
+import assert from "node:assert/strict";
+import {createCanvas} from "@napi-rs/canvas";
+const cache=new Map<string,string>();
+Object.assign(globalThis,{window:{innerWidth:844,innerHeight:390,devicePixelRatio:1},document:{createElement:()=>createCanvas(8,8)},localStorage:{getItem:(k:string)=>cache.get(k)??null,setItem:(k:string,v:string)=>cache.set(k,v),removeItem:(k:string)=>cache.delete(k)}});
+const {setCanvasFactory}=await import("../src/game/canvasUtil");
+setCanvasFactory((w,h)=>createCanvas(w,h) as any);
+const {Game}=await import("../src/game/game");
+const {spawnMinion}=await import("../src/game/enemies");
+const {BOSSES}=await import("../src/game/data");
+const {combatPathById}=await import("../src/game/combatBuilds");
+const make=()=>new Game({setMenuMode(){},moveX:1,moveY:0} as any,new Proxy({}, {get:()=>()=>{}}) as any);
+let g=make();g.profiles.create("QA");g.loadProfile();g.startCampaign("city","guard");g.wave=5;g.offerPerks();g.save();
+assert.equal(g.perkChoices.length,3); const coins=g.wallet.coins;
+g.rerollPerks();assert.equal(g.wallet.coins,coins);
+g=make();g.continueCampaign();assert.equal(g.perkChoices[0]?.id,"circuit-mobility");
+const maxHp=g.maxHp;const cooldown=g.dashCdMax();
+g.pickPerk(g.perkChoices[0]);assert.equal(g.maxHp,Math.round(maxHp*.88));
+g.pickPerk(combatPathById("circuit-control")!);assert.equal(g.perks.has("circuit-control"),false);
+g.go("playing");g.dash();assert.ok(g.dashCd<cooldown);assert.equal(g.dashT,.19);
+g.perks.clear();g.perks.add("circuit-control");
+g.obstacles=[];g.skillCd=0;
+const z=spawnMinion(g,"tank",g.px+110,g.py)!;z.spawnT=0;
+const far=spawnMinion(g,"tank",g.px+220,g.py)!;far.spawnT=0;
+const boss=spawnMinion(g,"tank",g.px+90,g.py)!;boss.spawnT=0;boss.boss=BOSSES[0];
+g.buildGrid();g.useSkill();
+assert.ok(Math.abs(z.slowMul-.68)<1e-8);assert.equal(z.slowT,1.6);assert.equal(far.slowMul,1);assert.equal(boss.slowMul,1);
+function shot(distance:number, precision:boolean){
+ const g=make();g.loadProfile();g.startRun();g.obstacles=[];g.aim=0;
+ if(precision)g.perks.add("circuit-precision");g.combatRandom=()=>.5;
+ const z=spawnMinion(g,"tank",g.px+distance,g.py-2)!;z.spawnT=0;
+ const hp=z.hp;g.buildGrid();(g as any).shoot(g.primary);
+ for(let i=0;i<50;i++)(g as any).updateBullets(.016);
+ return hp-z.hp;
+}
+assert.ok(shot(370,true)>shot(370,false));
+assert.equal(shot(150,true),shot(150,false));
+console.log("PASS runtime save/restore of class choice, no paid path reroll, exclusivity, mobility dash, control skill and precision ballistic distance");

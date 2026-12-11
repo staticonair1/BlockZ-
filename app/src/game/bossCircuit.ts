@@ -1,4 +1,5 @@
 /** Wave-100 encounter objectives. WeakMap state is owned by a single pooled boss lifetime. */
+import { drawPeriodicBoss, periodicBossDamage } from "./periodicBoss";
 import type { Game } from "./game";
 import type { Zombie } from "./types";
 import type { BossAttack } from "./data";
@@ -149,7 +150,7 @@ export function tickBossCircuit(g: Game, z: Zombie, dt: number): void {
 
 export function bossCircuitDamage(g: Game, z: Zombie, kbx: number, kby: number): number {
   const s = circuits.get(z);
-  if (!s) return 1;
+  if (!s) return periodicBossDamage(g,z,kbx,kby);
   if (s.kind === "foundry") return s.cooling > 0 ? 1.55 : 0.86;
   if (s.kind !== "city") return 1;
   const active = s.nodes.filter(n=>!n.off).length;
@@ -173,6 +174,7 @@ export function circuitAttacks(z: Zombie, pool: BossAttack[]): BossAttack[] {
 
 export function drawBossCircuit(ctx: CanvasRenderingContext2D, g: Game): void {
   const z = g.bossRef; if (!z?.alive) return;
+  if (drawPeriodicBoss(ctx,g,z)) return;
   const s = circuits.get(z); if (!s) return;
   ctx.save();
   ctx.lineWidth = 2.5;

@@ -1,3 +1,6 @@
+import { radioCaption } from "./circuitRadioCaptions";
+import { combatPathById } from "./combatBuilds";
+import { SECTOR_INTRO } from "./sectorIntro";
 /**
  * screens.ts — all menu / overlay screens, drawn through the responsive Ui toolkit.
  * Long screens use a scroll region (drag or wheel); fixed header + footer never overlap content.
@@ -13,7 +16,7 @@ import { CAMPAIGN_MAPS, CAMPAIGN_WAVES, CONTRACTS, DIRECTIVES, ROLES, isUnlocked
 import { PROFILE_COLORS } from "./profiles";
 import { drawHumanoid, drawGunIcon } from "./sprites";
 
-const MENU_STATES = new Set(["campaign", "campaignWon", "circuitBrief", "profile", "profileNew", "profileEdit", "title", "select", "arsenal", "talents", "store", "missions", "settings"]);
+const MENU_STATES = new Set(["campaign", "campaignWon", "circuitBrief", "sectorIntro", "profile", "profileNew", "profileEdit", "title", "select", "arsenal", "talents", "store", "missions", "settings"]);
 
 export function renderScreens(ui: Ui, g: Game): void {
   const c = ui.ctx;
@@ -21,6 +24,7 @@ export function renderScreens(ui: Ui, g: Game): void {
   if (MENU_STATES.has(s)) { c.fillStyle = "rgba(5,8,14,0.80)"; c.fillRect(0, 0, ui.VW, ui.VH); }
   else if (s === "paused" || s === "perk" || s === "shop" || s === "gameover") { c.fillStyle = s === "gameover" ? "rgba(20,0,4,0.7)" : "rgba(4,7,12,0.72)"; c.fillRect(0, 0, ui.VW, ui.VH); }
   switch (s) {
+    case "sectorIntro": screenSectorIntro(ui,g); break;
     case "profile": screenProfile(ui, g); break;
     case "profileNew": case "profileEdit": screenProfileEdit(ui, g); break;
     case "title": screenTitle(ui, g); break;
@@ -288,7 +292,7 @@ function screenCampaign(ui: Ui, g: Game): void {
     ui.text("نقش را برای این نقشه انتخاب کن", ui.VW / 2, y + 11, { size: 13, align: "center" });
     y += 26;
     for (const role of ROLES) {
-      ui.button(x, y, w, 44, role.name, () => g.startCampaign(selected.id, role.id), { color: "#7de3ff", sub: role.detail, size: 15 });
+      ui.button(x, y, w, 44, role.name, () => g.prepareSectorIntro(selected.id, role.id), { color: "#7de3ff", sub: role.detail, size: 15 });
       y += 51;
     }
   }
@@ -307,6 +311,24 @@ function screenCampaign(ui: Ui, g: Game): void {
   ui.endScroll(y + 8);
 }
 
+function screenSectorIntro(ui:Ui,g:Game):void {
+  const d=g.pendingSectorIntro;
+  if(!d)return;
+  const card=SECTOR_INTRO[d.id], {VW,VH,safe}=ui;
+  const row=Math.max(50,Math.ceil(44/ui.u));
+  const top=header(ui,g,card.stamp,()=>g.cancelSectorIntro(),false);
+  const {x,w}=contentBox(ui);
+  ui.beginScroll(top,VH-safe.b-row-12);
+  let y=top+20;
+  ui.text("◈ فرکانس شبکه · پیام عملیات",VW/2,y,{align:"center",size:16,color:card.accent});
+  y+=28+ui.wrap(radioCaption(d.id,"intro"),VW/2,y+26,w-28,16,"#edf2fb","center",1.58);
+  y+=ui.wrap(card.lead,VW/2,y+14,w-28,14,"#d1dae9","center",1.45)+19;
+  for(const order of card.orders){y+=ui.wrap(order,VW/2,y+16,w-28,14,"#b8c5d6","center",1.45)+19;}
+  ui.endScroll(y+18);
+  ui.footer(row+12);
+  ui.button(x,VH-safe.b-row-6,w,row,"رد افتتاحیه و شروع",()=>g.acceptSectorIntro(),{color:card.accent,size:17});
+}
+
 function screenCircuitBrief(ui: Ui, g: Game): void {
   const sector = g.campaignSector;
   if (!sector) return;
@@ -318,7 +340,7 @@ function screenCircuitBrief(ui: Ui, g: Game): void {
   const footer = decidingStory ? 4 : row + 12;
   ui.beginScroll(top, ui.VH - ui.safe.b - footer);
   let y = top + 8;
-  const brief = decidingStory ? DIRECTIVES[sector].signal : "قرارداد تا پایان این نقشه فعال می‌ماند. برای اتمام داستان اجباری نیست.";
+  const brief = decidingStory ? radioCaption(sector,"brief") : "قرارداد تا پایان این نقشه فعال می‌ماند. برای اتمام داستان اجباری نیست.";
   y += ui.wrap(brief, ui.VW / 2, y + 8, w - 24, 15, "#c7d6e5", "center", 1.4) + 24;
   if (decidingStory) {
     for (const id of ["shelter","grid"] as const) {
@@ -662,7 +684,8 @@ function screenSettings(ui: Ui, g: Game): void {
 function screenPerk(ui: Ui, g: Game): void {
   const { VW, VH, safe } = ui;
   ui.text(`موج ${g.wave} پاک شد!`, VW / 2, safe.t + 20, { size: 24, color: "#35e0b0", align: "center" });
-  ui.text("یک پرک برای ادامه انتخاب کن", VW / 2, safe.t + 46, { size: 14, color: "#9fe9ff", align: "center", bold: false });
+  const pathOffer=g.perkChoices.some(p=>combatPathById(p.id));
+  ui.text(pathOffer ? "یک مسیر انتخاب کن یا رد کن؛ بعداً قابل تعویض نیست" : "یک پرک برای ادامه انتخاب کن", VW / 2, safe.t + 46, { size: 14, color: "#9fe9ff", align: "center", bold: false });
   const top = safe.t + 66, bottom = VH - safe.b - 54;
   ui.beginScroll(top, bottom);
   const w = Math.min(980, VW - 24), x = VW / 2 - w / 2;
@@ -680,8 +703,8 @@ function screenPerk(ui: Ui, g: Game): void {
   ui.endScroll(top + Math.ceil(g.perkChoices.length / cols) * (ch + 12) + 6);
   ui.footer(54);
   const bw = Math.min(290, (VW - 30) / 2);
-  ui.button(VW / 2 - bw - 6, VH - safe.b - 48, bw, 42, `🎲 بازآوری — ${g.rerollCost()} 🪙`, () => g.rerollPerks(), { color: "#3ec6ff", size: 13, enabled: g.wallet.coins >= g.rerollCost() });
-  ui.button(VW / 2 + 6, VH - safe.b - 48, bw, 42, g.campaignSector ? "رد کردن پرک" : "رد کردن (+۱۵۰ 🪙)", () => g.skipPerk(), { color: "#3b4658", textColor: "#fff", size: 13 });
+  if (!pathOffer) ui.button(VW / 2 - bw - 6, VH - safe.b - 48, bw, 42, `🎲 بازآوری — ${g.rerollCost()} 🪙`, () => g.rerollPerks(), { color: "#3ec6ff", size: 13, enabled: g.wallet.coins >= g.rerollCost() });
+  ui.button(VW / 2 + 6, VH - safe.b - 48, bw, 42, pathOffer ? "فعلاً بدون مسیر" : g.campaignSector ? "رد کردن پرک" : "رد کردن (+۱۵۰ 🪙)", () => g.skipPerk(), { color: "#3b4658", textColor: "#fff", size: 13 });
   if (g.campaignSector) ui.button(ui.safe.l + 6, ui.safe.t + 4, 82, 28, "ذخیره/خروج",
     () => g.quitToMenu(), { color: "#3b4658", textColor: "#fff", size: 11 });
 
@@ -699,7 +722,7 @@ function screenShop(ui: Ui, g: Game): void {
   let y = sTop + 4;
   ui.panel(x, y, w, 30, { fill: "#101826" });
   ui.bar(x + 10, y + 11, Math.min(220, w * 0.4), 8, g.hp / g.maxHp, g.hp / g.maxHp > 0.4 ? "#35e0b0" : "#ff4d4d");
-  ui.text(`جان ${Math.ceil(g.hp)}/${g.maxHp}   ·   پرک‌ها: ${[...g.perks].map((id) => PERKS.find((p) => p.id === id)?.icon ?? "").join(" ") || "—"}`, x + Math.min(220, w * 0.4) + 20, y + 16, { size: 11, color: "#cbd5e1", bold: false, maxW: w - Math.min(220, w * 0.4) - 30 });
+  ui.text(`جان ${Math.ceil(g.hp)}/${g.maxHp}   ·   پرک‌ها: ${[...g.perks].map((id) => (combatPathById(id) ?? PERKS.find((p) => p.id === id))?.icon ?? "").join(" ") || "—"}`, x + Math.min(220, w * 0.4) + 20, y + 16, { size: 11, color: "#cbd5e1", bold: false, maxW: w - Math.min(220, w * 0.4) - 30 });
   y += 38;
   if (g.tab === 0) {
     const { cols, w: cw } = gridCols(w, 230, 8, 4);

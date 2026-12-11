@@ -1,3 +1,5 @@
+import { radioCaption } from "./circuitRadioCaptions";
+import { combatPathById, combatPathCanPick, combatPathModifiers, combatPathOffers, precisionHitMultiplier } from "./combatBuilds";
 import { compactCoinStacks, campaignCoinSynergy, purgeDropChance, arsenalPressure } from "./circuitEconomy";
 import { chapterMessage, objectiveAt, tickObjective, type OptionalObjective } from "./sectorObjectives";
 import { bossEntranceSound, isLowHealth, shotFeedback } from "./feedback";
@@ -28,7 +30,7 @@ import * as Bo from "./bosses";
 
 export type UiState =
   | "profile" | "profileNew" | "profileEdit" | "title" | "select" | "arsenal" | "talents" | "store" | "missions" | "settings"
-  | "campaign" | "campaignWon" | "circuitBrief" | "perk" | "playing" | "shop" | "paused" | "gameover";
+  | "campaign" | "campaignWon" | "circuitBrief" | "sectorIntro" | "perk" | "playing" | "shop" | "paused" | "gameover";
 
 export const MAGNET_BASE = 100;
 export const MAX_ZOMBIES = 170;
@@ -62,6 +64,7 @@ export class Game {
   campaignPath: CircuitPath | null = null;
   circuitPractice = false;
   sectorObjective: OptionalObjective | null = null;
+  pendingSectorIntro: {id:Sector; role:Role} | null = null;
   campaignContract: Contract | null = null;
   circuitHeat = 0;
   private circuitPurgeSpent = false;
@@ -581,7 +584,7 @@ export class Game {
   }
   rateMul(): number {
     return (1 + 0.12 * this.upg("rate") + 0.03 * this.talentLevel("t_rate")) *
-      (this.powerRateT > 0 ? 1.5 : 1) * (this.skillT > 0 && this.char.skill === "overdrive" ? 1.6 : 1) * (this.berserkOn() ? 1.2 : 1);
+      (this.powerRateT > 0 ? 1.5 : 1) * (this.skillT > 0 && this.char.skill === "overdrive" ? 1.6 : 1) * (this.berserkOn() ? 1.2 : 1) * combatPathModifiers(this.perks).fireRate;
   }
   speedMul(): number {
     return (1 + 0.08 * this.upg("speed")) * (this.powerSpeedT > 0 ? 1.4 : 1) * (this.perks.has("feet") ? 1.1 : 1) *
@@ -615,9 +618,9 @@ export class Game {
   medkitPower(): number { return (1 + 0.12 * this.talentLevel("t_medkit")) * (this.perks.has("scavenger") ? 1.5 : 1); }
   dashCdMax(): number {
     return Math.max(0.7, this.char.dashCd * (1 - 0.04 * this.talentLevel("t_dash")) *
-      (this.char.passive === "volt" ? 0.8 : 1) * (1 - 0.1 * this.upg("dash")));
+      (this.char.passive === "volt" ? 0.8 : 1) * (1 - 0.1 * this.upg("dash")) * combatPathModifiers(this.perks).dashCooldown);
   }
-  skillCdMax(): number { return this.char.skillCd * (1 - 0.12 * this.upg("skill")) * (this.campaignSector && this.campaignRole === "scout" ? 0.8 : 1); }
+  skillCdMax(): number { return this.char.skillCd * (1 - 0.12 * this.upg("skill")) * (this.campaignSector && this.campaignRole === "scout" ? 0.8 : 1) * combatPathModifiers(this.perks).cooldown; }
   reloadMul(): number { return (1 + 0.18 * this.upg("reload") + 0.05 * this.talentLevel("t_reload")) * (this.perks.has("gunsmith") ? 1.35 : 1); }
   activeSlot(): WeaponSlot | null { return this.usingSecondary && this.secondary ? this.secondary : this.primary; }
   iframeBonus(): number { return 0.05 * this.talentLevel("t_dodge"); }
@@ -732,6 +735,27 @@ export class Game {
 
   startRun(): void { this.beginRun(null); }
 
+  prepareSectorIntro(id:Sector, role:Role):void {
+    if (!isUnlocked(this.campaign,id) || this.campaign.sectors[id]?.resume) return;
+    this.pendingSectorIntro={id,role};
+    this.go("sectorIntro");
+    this.audio.radio(id,"intro");
+  }
+
+  cancelSectorIntro():void {
+    this.audio.stopRadio();
+    this.pendingSectorIntro=null;
+    this.go("campaign");
+  }
+
+  acceptSectorIntro():void {
+    const d=this.pendingSectorIntro;
+    if(this.state!=="sectorIntro" || !d)return;
+    this.pendingSectorIntro=null;
+    this.audio.stopRadio();
+    this.startCampaign(d.id,d.role);
+  }
+
   startCampaign(id: Sector, role: Role): void {
     if (!isUnlocked(this.campaign, id) || this.campaign.sectors[id]?.resume) return;
     this.campaignChoice = id; this.campaignRole = role;
@@ -790,7 +814,7 @@ export class Game {
     this.powerDmgT = run.dmgBoost; this.skillCd = run.skillCd; this.dashCd = run.dashCd;
     this.rerolls = run.rerolls; this.healsThisWave = run.heals; this.cratesBought = run.crates;
     this.offers = run.offers.map(x => ({...x}));
-    this.perkChoices = run.choices.flatMap(id => PERKS.filter(p => p.id === id));
+    this.perkChoices = run.choices.flatMap(id => { const p = combatPathById(id) ?? PERKS.find(p => p.id === id); return p ? [p] : []; });
     this.kills = run.kills; this.score = run.score; this.runCoins = run.runCoins; this.runBosses = run.runBosses;
     this.runElites = run.runElites; this.runTime = run.runTime; this.bestCombo = run.bestCombo; this.xpBoost = run.xpBoost;
     this.go(run.phase); this.input.setMenuMode(run.phase !== "playing");
@@ -851,7 +875,7 @@ export class Game {
     this.prevState = "title";
     this.state = "playing";
     this.input.setMenuMode(false);
-    this.audio.startMusic(1);
+    this.audio.startMusic(1,this.campaignSector);
     if (!sector) this.save();
     this.nextWave();
   }
@@ -884,7 +908,7 @@ export class Game {
     this.clearDecalsNow();
     this.state = "playing";
     this.input.setMenuMode(false);
-    this.audio.startMusic(1);
+    this.audio.startMusic(1,this.campaignSector);
     this.save();
     this.toast(`از چک‌پوینت موج ${cp.wave} ادامه می‌دهی — ${cp.retries} تلاش دیگر`, "#6ee7a0");
     this.nextWave();
@@ -939,6 +963,7 @@ export class Game {
   // ---------------------------------------------------------------- waves
 
   nextWave(): void {
+    this.audio.stopRadio();
     this.wave++;
     En.resetVariantBeat(this);
     const sector = this.campaignSector;
@@ -1013,11 +1038,11 @@ export class Game {
       En.spawnBoss(this);
       this.bossIntroT = 3;
       this.audio.sfx(bossEntranceSound(this.bossRef?.boss?.id));
-      this.audio.startMusic(2);
+      this.audio.startMusic(2,this.campaignSector);
       this.vibrate(180);
     } else {
       this.audio.sfx("wave");
-      this.audio.startMusic(1);
+      this.audio.startMusic(1,this.campaignSector);
     }
     if (sector && !this.restoringWave && !this.circuitPractice) {
       this.storeCampaign("playing");
@@ -1077,12 +1102,17 @@ export class Game {
       }
     } else this.save();
     this.audio.sfx("win");
-    if (sector && this.wave % 20 === 0 && this.wave < CAMPAIGN_WAVES)
-      this.toast(chapterMessage(sector,this.wave+1), "#7de3ff");
+    if (sector && this.wave % 20 === 0 && this.wave < CAMPAIGN_WAVES) {
+      const beat=this.wave===20?"chapter2":this.wave===80?"chapter5":null;
+      this.toast(beat ? radioCaption(sector,beat) : chapterMessage(sector,this.wave+1), "#7de3ff");
+      if(beat&&!this.campaignReplay){this.audio.radio(sector,beat);const t=this.toasts[this.toasts.length - 1];if(t)t.t=7;}
+    }
     this.input.setMenuMode(true);
     this.rerolls = 0;
     this.makeOffers();
-    if (sector && this.wave >= 5 && (!this.campaignPath || !this.campaignContract)) this.go("circuitBrief");
+    if (sector && this.wave >= 5 && (!this.campaignPath || !this.campaignContract)) {
+      this.go("circuitBrief"); if(!this.campaignPath)this.audio.radio(sector,"brief");
+    }
     else this.offerPerks();
     if (this.campaignSector) this.save();
   }
@@ -1090,6 +1120,7 @@ export class Game {
   choosePath(path: CircuitPath): void {
     if (this.state !== "circuitBrief" || this.campaignPath || !this.campaignSector) return;
     this.campaignPath = path;
+    this.audio.stopRadio();
     this.save();
   }
 
@@ -1109,7 +1140,13 @@ export class Game {
     if (this.campaignSector) this.save();
   }
 
+  private shopRandom(tag: number, index = 0): () => number {
+    return this.campaignSector ? makeRng(this.runSeed ^ Math.imul(this.wave, 2654435761) ^ Math.imul(index + 1, 485759) ^ tag) : Math.random;
+  }
   offerPerks(): void {
+    const paths = combatPathOffers(!!this.campaignSector, this.wave, this.perks);
+    if (paths) { this.perkChoices = paths; this.go("perk"); return; }
+    const rnd = this.shopRandom(0xa61d,this.rerolls);
     const available = PERKS.filter((p) => !this.perks.has(p.id));
     if (available.length > 0 && this.perks.size < 10) {
       this.perkChoices = [];
@@ -1117,7 +1154,7 @@ export class Game {
       const weight = (r: Rarity) => (r === "common" ? 50 : r === "rare" ? 32 : r === "epic" ? 15 : 3);
       while (this.perkChoices.length < 3 && pool.length > 0) {
         let total = 0; for (const p of pool) total += weight(p.rarity);
-        let r = Math.random() * total, idx = 0;
+        let r = rnd() * total, idx = 0;
         for (let i = 0; i < pool.length; i++) { r -= weight(pool[i].rarity); if (r <= 0) { idx = i; break; } }
         this.perkChoices.push(pool.splice(idx, 1)[0]);
       }
@@ -1129,6 +1166,7 @@ export class Game {
 
   rerollCost(): number { return 80 * (this.rerolls + 1); }
   rerollPerks(): void {
+    if(this.state!=="perk" || this.perkChoices.some(p=>combatPathById(p.id))) return;
     if (!this.pay({ coins: this.rerollCost() })) return;
     this.rerolls++;
     this.offerPerks();
@@ -1137,6 +1175,12 @@ export class Game {
   }
 
   pickPerk(def: PerkDef): void {
+    if(this.state!=="perk" || !this.perkChoices.some(p=>p.id===def.id))return;
+    const path = combatPathById(def.id);
+    if (path) {
+      if (!this.campaignSector || !combatPathCanPick(path.id, this.perkChoices, this.perks)) return;
+      def = path;
+    }
     this.perks.add(def.id);
     if (def.hpCost) { this.maxHp = Math.round(this.maxHp * (1 - def.hpCost)); this.hp = Math.min(this.hp, this.maxHp); }
     if (def.id === "second") this.revives.push(0.4);
@@ -1148,20 +1192,21 @@ export class Game {
   }
 
   makeOffers(): void {
+    const rnd = this.shopRandom(0xb72d);
     this.offers = [];
     const w = this.wave;
     // perk offer
     const free = PERKS.filter((p) => !this.perks.has(p.id));
     if (free.length) {
-      const p = free[(Math.random() * free.length) | 0];
+      const p = free[(rnd() * free.length) | 0];
       this.offers.push({ id: "o_perk", kind: "perk", label: p.faName, desc: p.desc, cost: Math.round((p.rarity === "legendary" ? 900 : p.rarity === "epic" ? 650 : 420) * (1 + w * 0.03)), icon: p.icon, taken: false, ref: p.id });
     }
     // weapon offer (permanent secondary)
     const owned = WEAPONS.filter((x) => x.price > 0 && x.id !== this.primary?.def.id);
-    const wd = owned[(Math.random() * owned.length) | 0];
+    const wd = owned[(rnd() * owned.length) | 0];
     this.offers.push({ id: "o_weapon", kind: "weapon", label: wd.faName, desc: "سلاح دوم تا پایان بازی (تعویض با Q)", cost: Math.round(wd.price * 0.3 + 160), icon: "🔫", taken: false, ref: wd.id });
     // random stat/shield/heal
-    const r = Math.random();
+    const r = rnd();
     if (r < 0.34) this.offers.push({ id: "o_stat", kind: "stat", label: "تقویت آسیب", desc: "یک سطح رایگان آسیب ×", cost: 140 + w * 12, icon: "💥", taken: false, ref: "dmg" });
     else if (r < 0.67) this.offers.push({ id: "o_shield", kind: "shield", label: "سپر ۲۰ثانیه‌ای", desc: "شروع موج بعد با سپر", cost: 120 + w * 6, icon: "🛡️", taken: false, ref: "" });
     else this.offers.push({ id: "o_stat", kind: "stat", label: "سرعت شلیک", desc: "یک سطح رایگان سرعت شلیک", cost: 140 + w * 12, icon: "⚡", taken: false, ref: "rate" });
@@ -1271,6 +1316,7 @@ export class Game {
       case "playing": case "paused": this.togglePause(); break;
       case "talents": if (this.prevState === "paused") { this.audio.sfx("ui"); this.go("paused"); } else { this.audio.sfx("ui"); this.go("title"); } break;
       case "perk": case "shop": case "circuitBrief": if (this.campaignSector) this.quitToMenu(); break;
+      case "sectorIntro": this.cancelSectorIntro(); break;
       case "campaign": case "campaignWon":
       case "arsenal": case "select": case "store": case "missions": case "settings":
         this.audio.sfx("ui"); this.go(this.prevState === "paused" && this.state === "settings" ? "paused" : "title"); break;
@@ -1293,6 +1339,7 @@ export class Game {
   }
 
   quitToMenu(): void {
+    this.audio.stopRadio();
     if (this.circuitPractice) { this.finishCircuitPractice("از تمرین خارج شدی؛ سیو اصلی بدون تغییر است."); return; }
     this.clearPools();
     if (this.campaignSector && (this.state === "paused" || this.state === "playing")) this.loadProfile();
@@ -1513,7 +1560,7 @@ export class Game {
     const speed = this.char.speed * this.speedMul();
     this.pvx = (dx / len) * speed * 3.6;
     this.pvy = (dy / len) * speed * 3.6;
-    this.dashT = 0.16;
+    this.dashT = 0.16 * combatPathModifiers(this.perks).dashDuration;
     this.dashCd = this.dashCdMax();
     this.iframes = Math.max(this.iframes, 0.3);
     this.audio.sfx("dash");
@@ -1533,6 +1580,16 @@ export class Game {
   useSkill(): void {
     if (this.state !== "playing" || this.skillCd > 0) return;
     this.skillCd = this.skillCdMax();
+    const path = combatPathModifiers(this.perks);
+    if (path.controlRadius > 0) {
+      const n = this.near(this.px, this.py, path.controlRadius);
+      for (let k=0;k<n;k++) {
+        const z=this.zombies[this.nearBuf[k]];
+        if (!z.alive || z.boss || Math.hypot(z.x-this.px,z.y-this.py)>path.controlRadius) continue;
+        z.slowT=Math.max(z.slowT,path.controlSeconds); z.slowMul=Math.min(z.slowMul,1-path.controlSlow);
+      }
+      this.addText(this.px,this.py-76,"نبض مهار","#7de3ff");
+    }
     this.track("skill", 1);
     const sk = this.char.skill;
     const col = this.char.colors.accent;
@@ -1693,7 +1750,7 @@ export class Game {
         const b = obtain(this.bullets);
         if (!b) break;
         const spreadOffset = n > 1 ? (i - (n - 1) / 2) * 0.09 : 0;
-        const a = this.aim + spreadOffset + (this.combatRandom() - 0.5) * d.spread * 2;
+        const a = this.aim + (spreadOffset + (this.combatRandom() - 0.5) * d.spread * 2) * combatPathModifiers(this.perks).spread;
         b.x = this.px; b.y = this.py - 14; b.fromX = m.x; b.fromY = m.y;
         b.vx = Math.cos(a) * d.bulletSpeed; b.vy = Math.sin(a) * d.bulletSpeed;
         const crit = marked || this.combatRandom() < this.critChance();
@@ -1792,7 +1849,7 @@ export class Game {
       const proj = rx * dx + ry * dy;
       if (proj < 0 || proj > len) continue;
       const perp = Math.abs(rx * dy - ry * dx);
-      if (perp < 13 + z.def.radius) this.damageZombie(z, dmg * (crit ? this.critMul() : 1), dx * 140, dy * 140, { crit, burn: this.perks.has("ignite") ? 5 : 0 });
+      if (perp < 13 + z.def.radius) this.damageZombie(z, dmg * (crit ? this.critMul() : 1) * precisionHitMultiplier(this.perks, Math.hypot(rx,ry)), dx * 140, dy * 140, { crit, burn: this.perks.has("ignite") ? 5 : 0 });
     }
     for (let i = 0; i < 8; i++) this.spawnParticle(x2, y2, "#ffb3d4", 3, 120, 0.3);
   }
@@ -1860,7 +1917,7 @@ export class Game {
         if (b.spec === "lob" || b.spec === "gravity" || b.spec === "poisonlob") { this.endBullet(b); break; }
         if (b.aoe > 0) { this.explode(b.x, b.y, b.aoe, b.dmg, { color: b.color }); b.alive = false; break; }
         const sp = Math.hypot(b.vx, b.vy) || 1;
-        this.damageZombie(z, b.dmg, (b.vx / sp) * b.kb, (b.vy / sp) * b.kb, { crit: b.crit, slow: b.slow, burn: b.burn });
+        this.damageZombie(z, b.dmg * precisionHitMultiplier(this.perks,Math.hypot(b.x-b.fromX,b.y-b.fromY)), (b.vx / sp) * b.kb, (b.vy / sp) * b.kb, { crit: b.crit, slow: b.slow, burn: b.burn });
         this.spawnParticle(b.x, b.y, "#aee6ff", 2, 100, 0.2, 0);
         if (this.perks.has("explosive") && this.combatRandom() < 0.12) this.explode(b.x, b.y, 55, b.dmg * 0.6, { silent: true, noChain: true });
         if (b.hitN < 24) b.hitIds[b.hitN++] = zi;
@@ -2290,7 +2347,7 @@ export class Game {
       if (!this.campaignReplay) { this.bossesKilled++; this.track("boss", 1); }
       this.shake(12);
       this.vibrate(250);
-      this.audio.startMusic(1);
+      this.audio.startMusic(1,this.campaignSector);
       this.addText(z.x, z.y - 60, "باس شکست خورد!", z.boss.colors.glow, 24);
       for (const o of this.zombies) if (this.wave !== CAMPAIGN_WAVES || !this.campaignSector) if (o.alive && o !== z) { o.alive = false; for (let i = 0; i < 5; i++) this.spawnParticle(o.x, o.y, o.def.colors.skin, 3, 140, 0.4); }
       for (const b of this.ebullets) b.alive = false;
@@ -2464,16 +2521,17 @@ export class Game {
     if (this.wallet.coins < cost) { this.audio.sfx("empty"); return; }
     this.wallet.coins -= cost;
     this.cratesBought++;
-    const roll = Math.random();
+    const rnd = this.shopRandom(0xc83d,this.cratesBought);
+    const roll = rnd();
     if (roll < 0.35) {
-      const coins = Math.round(cost * (0.5 + Math.random() * 1.1));
+      const coins = Math.round(cost * (0.5 + rnd() * 1.1));
       this.wallet.coins += coins; this.reveal = { title: `+${coins} سکه`, sub: "صندوق شانسی", color: "#ffd24d", icon: "🪙", t: 2 };
     } else if (roll < 0.55) {
-      const gems = 1 + ((Math.random() * 3) | 0);
+      const gems = 1 + ((rnd() * 3) | 0);
       this.wallet.gems += gems; this.reveal = { title: `+${gems} جم`, sub: "صندوق شانسی", color: "#c084ff", icon: "💎", t: 2 };
     } else if (roll < 0.78) {
       const pool = WEAPONS.filter((w) => w.id !== this.activeSlot()?.def.id);
-      const def = pool[(Math.random() * pool.length) | 0];
+      const def = pool[(rnd() * pool.length) | 0];
       this.secondary = this.makeSlot(def, true); this.usingSecondary = true;
       this.reveal = { title: def.faName, sub: "سلاح موقت (تا تمام شدن خشاب)", color: RARITY_META[def.rarity].color, icon: "🔫", t: 2 };
     } else if (roll < 0.9) {

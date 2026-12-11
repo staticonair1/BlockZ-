@@ -7,6 +7,7 @@ import type { Zombie } from "./types";
 import type { BossAttack } from "./data";
 import { spawnMinion } from "./enemies";
 import { circuitAttacks, circuitVentBusy, forgetBossCircuit, isFinalCircuitBoss, prepareCircuitWall, tickBossCircuit, wallGeometry } from "./bossCircuit";
+import { resetPeriodicBoss, tickPeriodicBoss } from "./periodicBoss";
 import { clearBossLane, planBossRoute } from "./bossRoute";
 
 const TIMING: Record<BossAttack, { wind: number; exec: number; rec: number }> = {
@@ -25,6 +26,7 @@ const routes = new WeakMap<Zombie,{ x:number; y:number; expires:number; points:{
 
 export function initBoss(z: Zombie): void {
   forgetBossCircuit(z);
+  resetPeriodicBoss(z);
   routes.delete(z);
   z.bphase = 1; z.atk = null; z.atkStage = 0; z.atkT = 0; z.nextT = 2.6; z.phaseT = 0; z.lastAtk = null; z.auxT = 0; z.atkN = 0; z.alpha = 1;
 }
@@ -55,6 +57,7 @@ export function updateBoss(g: Game, z: Zombie, dt: number, dist: number, nx: num
   if (ph > z.bphase) enterPhase(g, z, ph);
   z.alpha = 1;
   tickBossCircuit(g,z,dt);
+  if (tickPeriodicBoss(g,z,dt)) return;
   if (z.phaseT > 0) { z.phaseT -= dt; return; }
   const toP = Math.atan2(ny, nx);
   const speedMul = (ph === 3 ? 1.25 : ph === 2 ? 1.1 : 1) * g.diff.spawn * 0.9 + 0.1;
