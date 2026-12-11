@@ -1,11 +1,12 @@
 /**
  * profiles.ts — local multi-user support. Each profile is an independent save
- * (wallet, unlocks, talents, level/XP, records) stored under its own key.
- * Switching users never mixes progress. All access is defensive: a blocked or
- * corrupt storage degrades to an empty default instead of throwing.
+ * (wallet, unlocks, talents, level/XP, missions, checkpoint, records) stored under its own key.
+ * Settings are device-wide. All access is defensive: blocked/corrupt storage degrades
+ * to defaults instead of throwing.
  */
 
 import { storage } from "./storage";
+import { LEGACY_CHARS, type MissionType } from "./data";
 
 export interface ProfileInfo {
   id: string;
@@ -14,108 +15,95 @@ export interface ProfileInfo {
   createdAt: number;
 }
 
+export interface MissionItem {
+  type: MissionType; target: number; progress: number; claimed: boolean;
+  coins: number; gems: number; xp: number; label: string;
+}
+
+export interface Checkpoint {
+  wave: number; stage: number;
+  charId: string; weaponId: string; secondaryId: string | null;
+  upgrades: Record<string, number>; perks: string[];
+  hp: number; maxHp: number; score: number; kills: number;
+  difficulty: string; retries: number;
+  reviveLeft: boolean; xpBoost: boolean; skillLvl: number;
+  savedAt: number;
+}
+
 export interface ProfileSave {
   coins: number;
   gems: number;
   unlocked: string[];
+  unlockedChars: string[];
+  skinsOwned: string[];
+  selectedSkin: Record<string, string>;
+  weaponLevels: Record<string, number>;
+  boosters: Record<string, number>;
+  activeBoosters: string[];
   selectedChar: string;
   selectedWeapon: string;
+  difficulty: string;
   highScore: number;
   totalKills: number;
   bestWave: number;
+  bosses: number;
   level: number;
   xp: number;
   talentPoints: number;
   talents: Record<string, number>;
   runs: number;
-  introSeen?: boolean;
-  tutorialSeen?: boolean;
-  clearedCampaignMaps?: number;
-  campaignCheckpoint?: RunCheckpoint | null;
+  playTime: number;
+  missions: { day: string; items: MissionItem[] };
+  daily: { lastClaim: string; streak: number };
+  achClaimed: string[];
+  checkpoint: Checkpoint | null;
 }
 
-export interface HudPrefs {
-  btnScale: number;
-  btnOpacity: number;
+export interface Settings {
+  sfx: boolean;
+  music: boolean;
+  autoAim: boolean;
+  shake: number;        // 0..1
+  quality: "auto" | "low" | "med" | "high";
+  dmgNumbers: boolean;
+  vibrate: boolean;
+  leftHanded: boolean;
+  hudScale: number;     // 0.8 / 1 / 1.2
+  showFps: boolean;
 }
 
-export const DEFAULT_HUD_PREFS: HudPrefs = {
-  btnScale: 1,
-  btnOpacity: 0.88,
-};
-
-const HUD_PREFS_KEY = "blockz2.hudPrefs";
-
-export function readHudPrefs(): HudPrefs {
-  const raw = storage.get<Partial<HudPrefs>>(HUD_PREFS_KEY, {});
-  const btnScale = typeof raw.btnScale === "number" && Number.isFinite(raw.btnScale)
-    ? Math.max(0.85, Math.min(1.3, raw.btnScale)) : DEFAULT_HUD_PREFS.btnScale;
-  const btnOpacity = typeof raw.btnOpacity === "number" && Number.isFinite(raw.btnOpacity)
-    ? Math.max(0.45, Math.min(1.0, raw.btnOpacity)) : DEFAULT_HUD_PREFS.btnOpacity;
-  return { btnScale, btnOpacity };
+export function defaultSettings(): Settings {
+  const touch = typeof navigator !== "undefined" && (navigator.maxTouchPoints > 0);
+  return { sfx: true, music: true, autoAim: touch, shake: 1, quality: "auto", dmgNumbers: true, vibrate: true, leftHanded: false, hudScale: 1, showFps: false };
 }
 
-export function writeHudPrefs(prefs: HudPrefs): void {
-  storage.set(HUD_PREFS_KEY, {
-    btnScale: Math.max(0.85, Math.min(1.3, Math.round(prefs.btnScale * 20) / 20)),
-    btnOpacity: Math.max(0.45, Math.min(1.0, Math.round(prefs.btnOpacity * 20) / 20)),
-  });
+export function loadSettings(): Settings {
+  return { ...defaultSettings(), ...storage.get<Partial<Settings>>("settings", {}) };
+}
+export function saveSettings(s: Settings): void {
+  storage.set("settings", s);
 }
 
-/** Snapshot of one wave entrance, stored atomically with the profile economy. */
-export interface RunCheckpoint {
-  version: 1 | 2;
-  campaignMap?: number;
-  primaryAmmo?: number;
-  x?: number;
-  y?: number;
-  bestCombo?: number;
-  intermission?: {
-    state: "perk" | "shop";
-    perkIds: string[];
-    offerIds: string[];
-    rerolls: number;
-    heals: number;
-    crates: number;
-    weaponTrade: boolean;
-    pactIds?: string[];
-    pactTaken?: boolean;
-    rngState?: number;
-  };
-  wave: number;
-  seed: number;
-  charId: string;
-  weaponId: string;
-  secondaryId: string | null;
-  secondaryAmmo: number;
-  secondarySelected: boolean;
-  hp: number;
-  maxHp: number;
-  score: number;
-  kills: number;
-  upgrades: Record<string, number>;
-  perks: string[];
-  activePacts?: string[];
-  nextWaveScreechBuff?: number;
-  waveRngState?: number;
-  powerRoute?: "none" | "safe" | "risky";
-  mastery?: number;
-  orbitalCharge?: number;
-}
-
-const CHECKPOINT_PREFIX = "blockz2.checkpoint.";
 const PROFILES_KEY = "blockz2.profiles";
 const CURRENT_KEY = "blockz2.currentProfile";
 
-const PROFILE_COLORS = ["#35e0b0", "#3ec6ff", "#b46bff", "#ffb02e", "#ff6b6b", "#6ee7a0", "#ff2e88", "#c084ff"];
+export const PROFILE_COLORS = ["#35e0b0", "#3ec6ff", "#b46bff", "#ffb02e", "#ff6b6b", "#6ee7a0", "#ff2e88", "#c084ff"];
 
 export function defaultSave(): ProfileSave {
   return {
-    coins: 0, gems: 0, unlocked: ["pistol"], selectedChar: "ranger", selectedWeapon: "pistol",
-    highScore: 0, totalKills: 0, bestWave: 0,
-    level: 1, xp: 0, talentPoints: 0, talents: {}, runs: 0,
-    introSeen: false, tutorialSeen: false, clearedCampaignMaps: 0,
+    coins: 300, gems: 2, unlocked: ["pistol"], unlockedChars: ["ranger"], skinsOwned: [], selectedSkin: {},
+    weaponLevels: {}, boosters: {}, activeBoosters: [],
+    selectedChar: "ranger", selectedWeapon: "pistol", difficulty: "normal",
+    highScore: 0, totalKills: 0, bestWave: 0, bosses: 0,
+    level: 1, xp: 0, talentPoints: 0, talents: {}, runs: 0, playTime: 0,
+    missions: { day: "", items: [] }, daily: { lastClaim: "", streak: 0 },
+    achClaimed: [], checkpoint: null,
   };
+}
+
+export function todayKey(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 }
 
 export class Profiles {
@@ -141,10 +129,10 @@ export class Profiles {
     return this.list.find((p) => p.id === this.currentId) ?? null;
   }
 
-  create(name: string): ProfileInfo {
+  create(name: string, color?: string): ProfileInfo {
     const id = "p" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
-    const color = PROFILE_COLORS[this.list.length % PROFILE_COLORS.length];
-    const info: ProfileInfo = { id, name: name.trim() || "قهرمان", color, createdAt: Date.now() };
+    const col = color ?? PROFILE_COLORS[this.list.length % PROFILE_COLORS.length];
+    const info: ProfileInfo = { id, name: name.trim() || "قهرمان", color: col, createdAt: Date.now() };
     this.list.push(info);
     this.currentId = id;
     this.persist();
@@ -155,7 +143,6 @@ export class Profiles {
   remove(id: string): void {
     this.list = this.list.filter((p) => p.id !== id);
     storage.remove("blockz2.save." + id);
-    storage.remove(CHECKPOINT_PREFIX + id);
     if (this.currentId === id) this.currentId = this.list[0]?.id ?? null;
     this.persist();
   }
@@ -175,33 +162,23 @@ export class Profiles {
     }
   }
 
+  recolor(id: string, color: string): void {
+    const p = this.list.find((x) => x.id === id);
+    if (p) { p.color = color; this.persist(); }
+  }
+
   readSave(id: string): ProfileSave {
-    return { ...defaultSave(), ...storage.get<Partial<ProfileSave>>("blockz2.save." + id, {}) };
+    const raw = storage.get<Partial<ProfileSave> | null>("blockz2.save." + id, null);
+    const base = defaultSave();
+    if (!raw) return base;
+    const merged: ProfileSave = { ...base, ...raw };
+    // legacy migration: older saves had all six original characters selectable
+    if (!raw.unlockedChars) merged.unlockedChars = [...LEGACY_CHARS];
+    if (!merged.unlockedChars.includes(merged.selectedChar)) merged.unlockedChars.push(merged.selectedChar);
+    return merged;
   }
 
   writeSave(id: string, save: ProfileSave): void {
     storage.set("blockz2.save." + id, save);
   }
-  readCheckpoint(id: string): RunCheckpoint | null {
-    const profile = this.readSave(id);
-    const d = Object.prototype.hasOwnProperty.call(profile, "campaignCheckpoint") ? profile.campaignCheckpoint :
-      storage.get<RunCheckpoint | null>(CHECKPOINT_PREFIX + id, null);
-    if (!d || (d.version !== 1 && d.version !== 2) ||
-        !Number.isInteger(d.wave) || d.wave < 1 || d.wave > 100 ||
-        (d.version === 1 && (d.wave < 6 || (d.wave - 1) % 5 !== 0)) ||
-        (d.version === 2 && (!Number.isInteger(d.campaignMap) || d.campaignMap! < 1 ||
-          d.campaignMap! > Math.min(3, Math.max(0, Math.floor(profile.clearedCampaignMaps ?? 0)) + 1))) ||
-        !Number.isInteger(d.seed) || !Number.isFinite(d.hp) || !Number.isFinite(d.maxHp) ||
-        d.hp <= 0 || d.hp > d.maxHp || d.maxHp > 1000 ||
-        !Number.isFinite(d.score) || !Number.isFinite(d.kills) ||
-        typeof d.charId !== "string" || typeof d.weaponId !== "string" ||
-        typeof d.upgrades !== "object" || !d.upgrades || !Array.isArray(d.perks)) return null;
-    return d;
-  }
-
-  writeCheckpoint(id: string, value: RunCheckpoint | null): void {
-    if (value) storage.set(CHECKPOINT_PREFIX + id, value);
-    else storage.remove(CHECKPOINT_PREFIX + id);
-  }
-
 }

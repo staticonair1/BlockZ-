@@ -8,16 +8,12 @@ export default defineConfig({
   base: './',
   plugins: [react(), gameBuildOutput()],
   server: {
-    host: true,
-    port: 3000,
-    allowedHosts: true,
+    port: 5173,
+    host: "127.0.0.1",
   },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
     },
-  },
-  build: {
-    assetsInlineLimit: 4 * 1024 * 1024,
   },
 });

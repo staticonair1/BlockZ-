@@ -10,7 +10,7 @@ import { GameLoop } from "./engine";
 import { Input2D } from "./input2d";
 import { AudioSystem } from "./audio";
 import { Game } from "./game";
-import { render, resetSafeInsets } from "./render";
+import { render } from "./render";
 import { WEAPONS, UPGRADES } from "./data";
 
 declare global {
@@ -24,61 +24,70 @@ declare global {
 
 let session: { dispose: () => void } | null = null;
 
+function readInsets(probe: HTMLElement): { l: number; r: number; t: number; b: number } {
+  const cs = getComputedStyle(probe);
+  const n = (v: string) => parseFloat(v) || 0;
+  return { l: n(cs.paddingLeft), r: n(cs.paddingRight), t: n(cs.paddingTop), b: n(cs.paddingBottom) };
+}
+
 export function startGame(canvas: HTMLCanvasElement): void {
   stopGame();
 
   const ctx = canvas.getContext("2d", { alpha: false })!;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-  const resize = () => {
-    resetSafeInsets();
-    canvas.width = Math.floor(window.innerWidth * dpr);
-    canvas.height = Math.floor(window.innerHeight * dpr);
-  };
-  resize();
+  const probe = document.createElement("div");
+  probe.id = "safe-probe";
+  document.body.appendChild(probe);
+  const textEl = document.createElement("input");
+  textEl.id = "text-capture";
+  textEl.type = "text";
+  textEl.maxLength = 14;
+  textEl.setAttribute("autocomplete", "off");
+  document.body.appendChild(textEl);
 
   const audio = new AudioSystem();
   const input = new Input2D(canvas);
   const game = new Game(input, audio);
-  const field = document.createElement("input");
-  field.id = "mobile-profile-name";
-  field.setAttribute("aria-label", "نام کاربر");
-  field.setAttribute("enterkeyhint", "done");
-  field.dir = "auto";
-  field.type = "text";
-  field.maxLength = 24;
-  field.autocomplete = "off";
-  field.hidden = true;
-  field.addEventListener("input", () => { game.newName = field.value; });
-  field.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); game.createProfile(); field.blur(); } });
-  canvas.after(field);
-  input.profileField = field;
+
+  let dpr = 1;
+  const resize = () => {
+    // phones get a lower pixel ratio: big fill-rate savings, barely visible on a voxel-style game
+    const cap = game.quality === "low" ? 1.5 : game.quality === "med" ? 2 : 2.5;
+    dpr = Math.min(window.devicePixelRatio || 1, cap);
+    canvas.width = Math.floor(window.innerWidth * dpr);
+    canvas.height = Math.floor(window.innerHeight * dpr);
+    game.safeInsets = readInsets(probe);
+  };
+  resize();
   audio.startMusic(0);
 
   // UI buttons consume taps before they become move/aim sticks
-  input.canUseSticks = () => game.state === "playing";
   input.uiHitTest = (x, y) => game.uiHitTest(x, y);
-  input.onPointerDown = (x, y) => {
-    const screen = game.state;
-    game.handleTap(x, y);
-    if (screen !== game.state) {
-      // Ignore more taps on the previous screen before the next layout frame.
-      game.buttons = [];
-      input.clearPointers();
-    }
+  input.onPointerDown = (x, y) => { game.handleTap(x, y); };
+  input.onTapUp = (x, y) => { game.handleTap(x, y); };
+  input.onScroll = (dy) => game.scrollBy(dy);
+
+  game.vibrate = (ms) => { if (game.settings.vibrate && "vibrate" in navigator) { try { navigator.vibrate(ms); } catch { /* ignore */ } } };
+
+  // On-screen keyboard bridge for the profile-name field (canvas has no native text input).
+  game.requestText = (initial, cb) => {
+    textEl.value = initial;
+    const onInput = () => cb(textEl.value);
+    const done = () => { textEl.removeEventListener("input", onInput); textEl.removeEventListener("blur", done); textEl.blur(); };
+    textEl.addEventListener("input", onInput);
+    textEl.addEventListener("blur", done);
+    input.captureText = false;
+    textEl.focus();
+    textEl.select();
   };
 
-  let oldState = game.state;
+  let lastQuality = game.quality;
   const loop = new GameLoop({
     update: (dt) => {
-      if (oldState !== game.state) input.clearPointers();
-      if (game.state !== "playing" && game.state !== oldState) game.buttons = [];
-      oldState = game.state;
       game.update(dt);
+      if (game.quality !== lastQuality) { lastQuality = game.quality; resize(); }
     },
     render: () => {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (canvas.dataset.run !== game.state) canvas.dataset.run = game.state;
       render(ctx, game, 1 / 60);
       window.__GAME_READY__ = true;
     },
@@ -90,6 +99,11 @@ export function startGame(canvas: HTMLCanvasElement): void {
   // block iOS double-tap zoom / scroll on the game surface
   const preventDefault = (e: TouchEvent) => e.preventDefault();
   canvas.addEventListener("touchstart", preventDefault, { passive: false });
+  canvas.addEventListener("touchmove", preventDefault, { passive: false });
+
+  // save when the app goes to the background (Android/iOS)
+  const onHide = () => { if (document.hidden) { game.save(); if (game.state === "playing") game.togglePause(); } };
+  document.addEventListener("visibilitychange", onHide);
 
   window.__gameProbe = () => ({ x: game.px, y: game.py, z: game.py });
   (window as unknown as { __game?: Game }).__game = game;
@@ -100,10 +114,13 @@ export function startGame(canvas: HTMLCanvasElement): void {
       loop.stop();
       window.removeEventListener("resize", resize);
       window.removeEventListener("orientationchange", resize);
+      document.removeEventListener("visibilitychange", onHide);
       canvas.removeEventListener("touchstart", preventDefault);
-      field.remove();
+      canvas.removeEventListener("touchmove", preventDefault);
       input.dispose();
       audio.dispose();
+      probe.remove();
+      textEl.remove();
       delete window.__gameProbe;
       window.__GAME_READY__ = false;
     },
