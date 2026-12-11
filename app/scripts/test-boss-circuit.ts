@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { bossCircuitDamage, circuitAttacks, forgetBossCircuit, tickBossCircuit } from "../src/game/bossCircuit";
+import { bossCircuitDamage, circuitAttacks, circuitVentBusy, forgetBossCircuit, prepareCircuitWall, tickBossCircuit, wallGeometry } from "../src/game/bossCircuit";
 import type { Game } from "../src/game/game";
 import type { Zombie } from "../src/game/types";
 import { finalBoss } from "../src/game/campaign";
@@ -10,7 +10,7 @@ const create = (kind: "city" | "foundry" | "lab" | "ordinary") => {
   const toast: string[] = [], zones: number[][] = [];
   const g = {
     px: center.x + 150, py: center.y, aw: center.x*2, ah: center.y*2,
-    hitObstacle:()=>false, toast: (s: string)=>toast.push(s), audio: {sfx(){}},
+    waveRandom:()=>0.5, hitObstacle:()=>false, toast: (s: string)=>toast.push(s), audio: {sfx(){}},
     addZone: (...args: number[])=>zones.push(args),
   } as unknown as Game;
   const z = {
@@ -39,13 +39,14 @@ const create = (kind: "city" | "foundry" | "lab" | "ordinary") => {
 }
 {
   const {g,z,step,zones,toast}=create("foundry");
-  step(4.6);
+  z.atk="meteor";step(4.6);assert.equal(circuitVentBusy(z),false,"a vent waits for an existing attack to finish");
+  z.atk=null;step(0.1);assert.equal(circuitVentBusy(z),true,"vent warning blocks starting a new boss attack");
   assert.match(toast.at(-1)!,/هشدار/);
   assert.equal(zones.length,0,"cannot deal vent damage during the telegraph");
   step(1.54);
-  assert.equal(zones.length,1);
+  assert.equal(zones.length,1);assert.equal(circuitVentBusy(z),true);
   step(2.4);
-  assert.equal(bossCircuitDamage(g,z,0,0),1.55);
+  assert.equal(bossCircuitDamage(g,z,0,0),1.55);assert.equal(circuitVentBusy(z),false);
   step(4.2);
   assert.equal(bossCircuitDamage(g,z,0,0),0.86);
   z.bphase=3;step(6.1);
@@ -63,5 +64,13 @@ const create = (kind: "city" | "foundry" | "lab" | "ordinary") => {
   assert.equal(bossCircuitDamage(g,z,3,1),1);
   assert.deepEqual(circuitAttacks(z,["charge","wall"]),["charge","wall"]);
   assert.equal(zones.length,0);
+}
+{
+  const {g,z,step}=create("city");step(0.1);
+  g.campaignPath="shelter";prepareCircuitWall(g,z,0);
+  const a=wallGeometry(z)!;assert.equal(a.half,118);assert.equal(a.gap,90);
+  g.py+=220;assert.deepEqual(wallGeometry(z),a,"wall gap stays fixed during countdown");
+  g.campaignPath="grid";prepareCircuitWall(g,z,0);
+  const b=wallGeometry(z)!;assert.equal(b.half,92);assert.equal(b.gap,370);
 }
 console.log("PASS city directional shield and relays; foundry warnings, vents and vulnerability; lab order; ordinary boss fallback");

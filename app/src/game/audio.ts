@@ -13,6 +13,10 @@ export type SfxId =
   | "upgrade" | "ui" | "wave" | "boss" | "dash" | "crate"
   | "win" | "lose" | "levelup" | "talent" | "perk" | "nuke" | "explode" | "beam" | "charge" | "fuse";
 
+export function audioVolume(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 1;
+}
+
 const MUTE_KEY = "game.muted";
 
 function readMuted(): boolean {
@@ -193,6 +197,9 @@ const SFX: Record<SfxId, Tone[]> = {
 export class AudioSystem {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
+  private sfxVolume = 1;
+  private musicVolume = 1;
   private musicGain: GainNode | null = null;
   private musicTimer: number | null = null;
   private musicStep = 0;
@@ -203,8 +210,12 @@ export class AudioSystem {
   private lastPlay: Partial<Record<SfxId, number>> = {};
   private wantMusic = -1;
 
-  setFlags(sfx: boolean, music: boolean): void {
+  setFlags(sfx: boolean, music: boolean, sfxVolume = this.sfxVolume, musicVolume = this.musicVolume): void {
     this.sfxOn = sfx;
+    this.sfxVolume = audioVolume(sfxVolume);
+    this.musicVolume = audioVolume(musicVolume);
+    if (this.ctx && this.sfxGain) this.sfxGain.gain.setTargetAtTime(sfx ? this.sfxVolume : 0, this.ctx.currentTime, 0.02);
+    if (this.ctx && this.musicGain) this.musicGain.gain.setTargetAtTime(0.5 * this.musicVolume, this.ctx.currentTime, 0.02);
     const was = this.musicOn;
     this.musicOn = music;
     if (!music) this.stopMusic();
@@ -229,12 +240,14 @@ export class AudioSystem {
     this.disposed = true;
     this.detachUnlock();
     this.stopMusic();
+    this.sfxGain?.disconnect();
+    this.sfxGain = null;
     this.master?.disconnect();
     this.master = null;
     this.musicGain = null;
     const ctx = this.ctx;
     this.ctx = null;
-    if (ctx && ctx.state !== "closed") void ctx.close();
+    if (ctx && ctx.state !== "closed") void ctx.close().catch(() => undefined);
   }
 
   private ensureCtx(): AudioContext {
@@ -243,8 +256,11 @@ export class AudioSystem {
       this.master = this.ctx.createGain();
       this.master.gain.value = this.muted ? 0 : 0.5;
       this.master.connect(this.ctx.destination);
+      this.sfxGain = this.ctx.createGain();
+      this.sfxGain.gain.value = this.sfxOn ? this.sfxVolume : 0;
+      this.sfxGain.connect(this.master);
     }
-    if (this.ctx.state === "suspended") void this.ctx.resume();
+    if (this.ctx.state === "suspended") void this.ctx.resume().catch(() => undefined);
     return this.ctx;
   }
 
@@ -256,13 +272,13 @@ export class AudioSystem {
   }
 
   sfx(id: SfxId): void {
-    if (this.disposed || this.muted || !this.sfxOn) return;
+    if (this.disposed || this.muted || !this.sfxOn || this.sfxVolume === 0) return;
     const now = performance.now();
     const last = this.lastPlay[id] ?? -Infinity;
     if (now - last < (id === "low_hp" ? 3500 : 28)) return;
     this.lastPlay[id] = now;
     const ctx = this.ensureCtx();
-    if (!this.master) return;
+    if (!this.sfxGain) return;
     const t0 = ctx.currentTime;
     for (const tone of SFX[id]) {
       const t = t0 + (tone.delay ?? 0);
@@ -273,7 +289,7 @@ export class AudioSystem {
       osc.frequency.exponentialRampToValueAtTime(Math.max(1, tone.f1), t + tone.dur);
       env.gain.setValueAtTime(tone.gain, t);
       env.gain.exponentialRampToValueAtTime(0.001, t + tone.dur);
-      osc.connect(env).connect(this.master);
+      osc.connect(env).connect(this.sfxGain);
       osc.start(t);
       osc.stop(t + tone.dur + 0.02);
     }
@@ -291,7 +307,7 @@ export class AudioSystem {
     if (!this.master) return;
     this.stopMusic();
     this.musicGain = ctx.createGain();
-    this.musicGain.gain.value = 0.5;
+    this.musicGain.gain.value = 0.5 * this.musicVolume;
     this.musicGain.connect(this.master);
     this.musicStep = 0;
     const bpm = intensity >= 2 ? 140 : intensity === 1 ? 120 : 90;

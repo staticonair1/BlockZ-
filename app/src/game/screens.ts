@@ -76,6 +76,10 @@ function header(ui: Ui, g: Game, title: string, back: (() => void) | null, showM
   return y + 44;
 }
 
+function difficultyLabel(id: string): string {
+  return DIFFICULTIES.find(d => d.id === id)?.faName ?? DIFFICULTIES[0].faName;
+}
+
 function contentBox(ui: Ui): { x: number; w: number } {
   const pad = Math.max(ui.safe.l, ui.safe.r, 14);
   const w = Math.min(ui.VW - pad * 2, 1000);
@@ -212,9 +216,10 @@ function screenTitle(ui: Ui, g: Game): void {
   let y = top + 4;
   const last = g.campaignResume;
   if (last) {
-    ui.button(bx, y, bw, 46, "ادامهٔ کمپین", () => g.continueCampaign(),
-      { color: "#6ee7a0", sub: `${sectorDef(g.campaign.last).name} · موج ${last.wave} از ۱۰۰`, size: 16 });
-    y += 52;
+    const resumeHeight = Math.max(50, Math.ceil(44 / ui.u));
+    ui.button(bx, y, bw, resumeHeight, "ادامهٔ کمپین", () => g.continueCampaign(),
+      { color: "#6ee7a0", sub: `${sectorDef(g.campaign.last).name} · موج ${last.wave}/۱۰۰ · ${difficultyLabel(last.difficulty)}`, size: 17 });
+    y += resumeHeight + 8;
   }
   const hwMode = (bw - 8) / 2;
   ui.button(bx + hwMode + 8, y, hwMode, 43, "کمپین آخرین مدار", () => { g.campaignChoice = g.campaign.last; g.go("campaign"); }, { color: "#7de3ff", size: 15 });
@@ -222,7 +227,7 @@ function screenTitle(ui: Ui, g: Game): void {
   y += 51;
   const cp = g.checkpoint;
   if (cp && cp.retries > 0) {
-    ui.button(bx, y, bw, 50, `⟳ ادامه از چک‌پوینت`, () => g.continueFromCheckpoint(), { color: "#ffb02e", sub: `موج ${cp.wave + 1} · ${cp.retries} تلاش باقی‌مانده`, size: 16 });
+    ui.button(bx, y, bw, 50, `⟳ ادامه از چک‌پوینت`, () => g.continueFromCheckpoint(), { color: "#ffb02e", sub: `موج ${cp.wave + 1} · ${difficultyLabel(cp.difficulty)} · ${cp.retries} تلاش`, size: 16 });
     y += 60;
   }
   const items: Array<[string, () => void, string, string?]> = [
@@ -277,7 +282,7 @@ function screenCampaign(ui: Ui, g: Game): void {
   const run = g.campaign.sectors[selected.id]?.resume;
   if (run) {
     ui.button(x, y, w, 44, `ادامه از موج ${run.wave}`, () => g.continueCampaign(selected.id),
-      { color: "#6ee7a0", sub: ROLES.find(r => r.id === run.role)?.name, size: 16 });
+      { color: "#6ee7a0", sub: `${ROLES.find(r => r.id === run.role)?.name ?? "نقش ذخیره‌شده"} · ${difficultyLabel(run.difficulty)}`, size: 16 });
     y += 51;
   } else {
     ui.text("نقش را برای این نقشه انتخاب کن", ui.VW / 2, y + 11, { size: 13, align: "center" });
@@ -619,28 +624,34 @@ function screenSettings(ui: Ui, g: Game): void {
   ui.beginScroll(top, ui.VH - ui.safe.b);
   let y = top + 4;
   const S = g.settings;
+  const targetH = Math.max(44, Math.ceil(44 / ui.u));
   const toggle = (label: string, sub: string, val: boolean, on: (v: boolean) => void) => {
-    ui.panel(bx, y, bw, 50, { fill: "#101826" });
-    ui.text(label, bx + 14, y + 17, { size: 14, maxW: bw - 110 });
-    ui.text(sub, bx + 14, y + 35, { size: 10, color: "#7a8799", bold: false, maxW: bw - 110 });
-    ui.button(bx + bw - 84, y + 10, 72, 30, val ? "روشن" : "خاموش", () => { on(!val); g.audio.sfx("ui"); }, { color: val ? "#35e0b0" : "#3b4658", textColor: val ? "#06130f" : "#fff", size: 13 });
-    y += 58;
+    const row = targetH + 10;
+    ui.panel(bx, y, bw, row, { fill: "#101826" });
+    ui.text(label, bx + bw - 14, y + row / 2 - 9, { size: 15, maxW: bw - 112, align: "right" });
+    ui.text(sub, bx + bw - 14, y + row / 2 + 11, { size: 12, color: "#acbac9", bold: false, maxW: bw - 112, align: "right" });
+    ui.button(bx + 8, y + 5, Math.max(72, targetH), targetH, val ? "روشن" : "خاموش", () => { on(!val); g.audio.sfx("ui"); }, { color: val ? "#35e0b0" : "#3b4658", textColor: val ? "#06130f" : "#fff", size: 14 });
+    y += row + 8;
   };
   const choice = (label: string, opts: Array<[string, unknown]>, cur: unknown, on: (v: unknown) => void) => {
-    ui.panel(bx, y, bw, 66, { fill: "#101826" });
-    ui.text(label, bx + 14, y + 16, { size: 14 });
+    const row = targetH + 38;
+    ui.panel(bx, y, bw, row, { fill: "#101826" });
+    ui.text(label, bx + bw - 14, y + 17, { size: 15, align: "right" });
     const n = opts.length, ow = (bw - 28 - (n - 1) * 6) / n;
-    opts.forEach((o, i) => ui.button(bx + 14 + i * (ow + 6), y + 30, ow, 28, o[0], () => { on(o[1]); g.audio.sfx("ui"); }, { color: cur === o[1] ? "#35e0b0" : "#3b4658", textColor: cur === o[1] ? "#06130f" : "#fff", size: 12 }));
-    y += 74;
+    opts.forEach((o, i) => ui.button(bx + 14 + (n - 1 - i) * (ow + 6), y + 30, ow, targetH, o[0], () => { on(o[1]); g.audio.sfx("ui"); }, { color: cur === o[1] ? "#35e0b0" : "#3b4658", textColor: cur === o[1] ? "#06130f" : "#fff", size: 13 }));
+    y += row + 8;
   };
   toggle("افکت صوتی", "شلیک، انفجار و رابط", S.sfx, (v) => g.changeSettings({ sfx: v }));
   toggle("موسیقی", "موسیقی تطبیقی نبرد", S.music, (v) => g.changeSettings({ music: v }));
+  const volumeLevels: Array<[string, number]> = [["۰٪", 0], ["۲۵٪", .25], ["۵۰٪", .5], ["۷۵٪", .75], ["۱۰۰٪", 1]];
+  choice("حجم افکت صوتی", volumeLevels, S.sfxVolume, (v) => g.changeSettings({ sfxVolume: v as number }));
+  choice("حجم موسیقی", volumeLevels, S.musicVolume, (v) => g.changeSettings({ musicVolume: v as number }));
   toggle("هدف‌گیری کمکی", "روی موبایل پیشنهاد می‌شود — شلیک به نزدیک‌ترین زامبی", S.autoAim, (v) => g.changeSettings({ autoAim: v }));
   toggle("لرزش دستگاه", "هنگام آسیب و شکست باس (فقط اندروید)", S.vibrate, (v) => g.changeSettings({ vibrate: v }));
   toggle("اعداد آسیب", "نمایش عدد آسیب روی دشمنان", S.dmgNumbers, (v) => g.changeSettings({ dmgNumbers: v }));
   toggle("حالت چپ‌دست", "جابه‌جایی نیمهٔ حرکت و شلیک + دکمه‌ها", S.leftHanded, (v) => g.changeSettings({ leftHanded: v }));
   toggle("نمایش FPS", "برای بررسی کارایی", S.showFps, (v) => g.changeSettings({ showFps: v }));
-  choice("لرزش صفحه", [["خاموش", 0], ["کم", 0.5], ["عادی", 1]], S.shake, (v) => g.changeSettings({ shake: v as number }));
+  choice("حرکت و لرزش تصویر", [["کاهش حرکت", 0], ["لرزش کم", 0.5], ["عادی", 1]], S.shake, (v) => g.changeSettings({ shake: v as number }));
   choice("کیفیت گرافیک", [["خودکار", "auto"], ["کم", "low"], ["متوسط", "med"], ["بالا", "high"]], S.quality, (v) => { g.changeSettings({ quality: v as "auto" }); g.setupMap(g.stage); });
   choice("اندازهٔ رابط", [["کوچک", 0.85], ["عادی", 1], ["بزرگ", 1.2]], S.hudScale, (v) => g.changeSettings({ hudScale: v as number }));
   ui.endScroll(y);
@@ -760,42 +771,70 @@ function screenPaused(ui: Ui, g: Game): void {
   ui.button(bx, y, bw, bh, "خروج به منو", () => g.quitToMenu(), { color: "#5a2a30", textColor: "#fff", size: 14, sub: g.campaignSector ? "ادامه از ابتدای همین موج" : g.checkpoint ? "از چک‌پوینت می‌توانی ادامه دهی" : undefined }); y += bh + gap;
 }
 
+function failureHint(cause: string): string {
+  if (cause === "شبح شبکه") return "کنار سپر نایست؛ از پهلو شلیک کن یا رله‌ها را خاموش کن.";
+  if (cause === "قلب کوره") return "با هشدار از دایرهٔ دریچه بیرون برو؛ موقع خنک شدن حمله کن.";
+  if (cause === "هستهٔ قرنطینه") return "داخل دایرهٔ تثبیت‌کننده بمان تا خاموش شود؛ با شروع گرداب خارج شو.";
+  if (cause === "ضربهٔ دشمن نزدیک") return "قبل از بسته شدن مسیر، جهت را عوض کن؛ دش را برای عبور از شکاف نگه دار.";
+  if (cause === "منطقهٔ خطر") return "از مرز خط‌چین بیرون برو و صبر کن تا خطر فروکش کند.";
+  if (cause === "پرتابه یا حملهٔ دوربرد") return "عمود بر مسیر پرتابه جابه‌جا شو؛ مستقیم عقب نرو.";
+  return "منتظر علامت حمله بمان؛ جاخالی بده و بعد از پایان حمله ضدحمله کن.";
+}
+
 function screenGameover(ui: Ui, g: Game): void {
-  const { VW, VH } = ui;
-  const pw = Math.min(460, VW - 20), ph = Math.min(480, VH - 16);
-  const px = VW / 2 - pw / 2, py = VH / 2 - ph / 2;
-  ui.panel(px, py, pw, ph, { fill: "#140a10", alpha: 0.97, border: "#ff4d6d" });
-  ui.text("نبرد تمام شد", VW / 2, py + 28, { size: 26, color: "#ff4d6d", align: "center" });
+  const { VW, VH, safe } = ui;
+  const pw = Math.min(570, VW - safe.l - safe.r - 12);
+  const x = VW / 2 - pw / 2, pad = 12, bw = pw - pad * 2;
+  const bh = Math.max(52, Math.ceil(44 / ui.u));
+  const top = safe.t + 46, footerH = bh + 12, bottom = VH - safe.b - footerH;
+  ui.panel(x, safe.t, pw, VH - safe.t - safe.b, { fill: "#140a10", alpha: 0.96, border: "#ff4d6d" });
+  ui.text("نبرد تمام شد", VW / 2, safe.t + 25, { size: 25, color: "#ff637c", align: "center", maxW: bw });
+  ui.beginScroll(top, bottom);
+  let y = top + 8;
   const rows: Array<[string, string]> = [
-    ["موج", String(g.wave)], ["امتیاز", g.score.toLocaleString("en-US")], ["کشتار", String(g.kills)],
-    ["باس شکست‌خورده", String(g.runBosses)], ["بیشترین کمبو", String(g.bestCombo)], ["سکهٔ این بازی", g.runCoins.toLocaleString("en-US")],
+    ["موج", String(g.wave)], ["امتیاز", g.score.toLocaleString("fa-IR")], ["کشتار", String(g.kills)],
+    ["باس شکست‌خورده", String(g.runBosses)], ["بیشترین کمبو", String(g.bestCombo)], ["سکهٔ این بازی", g.runCoins.toLocaleString("fa-IR")],
   ];
-  const cols = ph < 380 ? 2 : 1;
+  const cols = bw >= 335 ? 2 : 1, colW = bw / cols;
   rows.forEach((r, i) => {
-    const rx = px + 20 + (cols === 2 ? (i % 2) * (pw / 2 - 10) : 0);
-    const ry = py + 62 + (cols === 2 ? Math.floor(i / 2) * 22 : i * 24);
-    ui.text(r[0], rx, ry, { size: 13, color: "#9aa4b2", bold: false });
-    ui.text(r[1], rx + (cols === 2 ? pw / 2 - 40 : pw - 40), ry, { size: 14, color: "#fff", align: "right" });
+    const rx = x + pad + colW * (cols - 1 - i % cols);
+    const ry = y + 10 + Math.floor(i / cols) * 24;
+    ui.text(r[0], rx + colW - 8, ry, { size: 14, color: "#c5cfdb", bold: false, align: "right", maxW: colW - 62 });
+    ui.text(r[1], rx + 7, ry, { size: 15, color: "#fff", maxW: 60 });
   });
-  let y = py + 62 + (cols === 2 ? Math.ceil(rows.length / 2) * 22 : rows.length * 24) + 8;
-  if (g.score >= g.highScore && g.score > 0) { ui.text("🏆 رکورد جدید!", VW / 2, y + 6, { size: 15, color: "#ffd24d", align: "center" }); y += 22; }
-  const bx = px + 18, bw = pw - 36, bh = ph < 380 ? 36 : 44;
-  if (g.campaignSector) {
-    const slot = g.campaign.sectors[g.campaignSector];
-    const run = slot?.resume;
-    ui.text(g.deathCause ? `عامل شکست: ${g.deathCause}` : "از آخرین چک‌پوینت دوباره تلاش کن", VW/2, y + 8,
-      { size: 12, align:"center", color:"#ffb064", maxW: bw });
-    y += 23;
-    if (run) { ui.button(bx, y, bw, bh, `تلاش از موج ${run.wave}`, () => g.continueCampaign(),
-      { color: "#ffb02e", sub: "بازگشت به آخرین چک‌پوینت", size: 15 }); y += bh + 8; }
-    ui.button(bx, y, bw, bh, "بازگشت به منو", () => { g.campaignSector = null; g.go("title"); }, { size: 15 });
-    return;
+  y += Math.ceil(rows.length / cols) * 24 + 6;
+  if (g.score >= g.highScore && g.score > 0) {
+    ui.text("رکورد جدید", VW / 2, y + 8, { size: 15, color: "#ffd24d", align: "center" }); y += 23;
   }
-  const cp = g.checkpoint;
-  if (cp && cp.retries > 0) { ui.button(bx, y, bw, bh, `⟳ ادامه از چک‌پوینت (موج ${cp.wave + 1})`, () => g.continueFromCheckpoint(), { color: "#ffb02e", sub: `${cp.retries} تلاش باقی‌مانده`, size: 15 }); y += bh + 8; }
-  else if (g.wave >= 5) { ui.text("چک‌پوینت: با شکست باس هر ۵ موج ذخیره می‌شود", VW / 2, y + 8, { size: 11, color: "#7a8799", align: "center", bold: false, maxW: pw - 20 }); y += 22; }
-  ui.button(bx, y, bw, bh, "▶ بازی دوباره", () => g.startRun(), { size: 16 }); y += bh + 8;
-  ui.button(bx, y, bw, bh, "منوی اصلی", () => g.quitToMenu(), { color: "#3b4658", textColor: "#fff", size: 14 });
+  if (g.deathCause) {
+    ui.text(`عامل شکست: ${g.deathCause}`, VW / 2, y + 9,
+      { size: 15, align: "center", color: "#ffba76", maxW: bw - 8 });
+    y += 23;
+    y += ui.wrap(failureHint(g.deathCause), VW / 2, y + 8, bw - 16, 13, "#e8eef4", "center", 1.4) + 10;
+  }
+  let label = "بازی دوباره", sub: string | undefined, retry = () => g.startRun();
+  if (g.campaignSector) {
+    const run = g.campaign.sectors[g.campaignSector]?.resume;
+    if (run) {
+      label = `تلاش از موج ${run.wave}`; sub = "آخرین چک‌پوینت";
+      retry = () => g.continueCampaign();
+    } else {
+      label = "برگشت به کمپین";
+      retry = () => { g.campaignSector = null; g.go("campaign"); };
+    }
+  } else if (g.checkpoint && g.checkpoint.retries > 0) {
+    const cp = g.checkpoint;
+    label = `ادامه از موج ${cp.wave + 1}`; sub = `${cp.retries} تلاش باقی‌مانده`;
+    retry = () => g.continueFromCheckpoint();
+    ui.button(x + pad, y + 3, bw, bh, "شروع نبرد تازه", () => g.startRun(), { color: "#3b4658", textColor: "#fff", size: 15 });
+    y += bh + 10;
+  }
+  ui.endScroll(y + 8);
+  const gap = 8, half = (bw - gap) / 2, fy = bottom + 5;
+  ui.button(x + pad + half + gap, fy, half, bh, label, retry, { color: "#ffb02e", sub, size: 15 });
+  ui.button(x + pad, fy, half, bh, "منوی اصلی", () => {
+    if (g.campaignSector) { g.campaignSector = null; g.go("title"); } else g.quitToMenu();
+  }, { color: "#3b4658", textColor: "#fff", size: 15 });
 }
 
 // ================================================================ overlays

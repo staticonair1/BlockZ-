@@ -8,10 +8,22 @@ type Node = { x: number; y: number; charge: number; off: boolean };
 type Circuit = {
   kind: Kind; nodes: Node[]; clock: number; facing: number; facingHold: number;
   cadence: number; warn: number; vent: number; cooling: number; active: number[];
-  labOrder: number[]; cycle: number;
+  labOrder: number[]; cycle: number; line?: {angle:number;gap:number;half:number};
 };
 const circuits = new WeakMap<Zombie, Circuit>();
 const TAU = Math.PI * 2;
+export const isFinalCircuitBoss = (z: Zombie) => circuitKind(z) !== undefined;
+export const circuitVentBusy = (z: Zombie) => {const s=circuits.get(z);return !!s && (s.warn>0||s.vent>0);};
+export const wallGeometry = (z: Zombie) => circuits.get(z)?.line;
+export function prepareCircuitWall(g:Game,z:Zombie,angle:number):void {
+  const s=circuits.get(z);if(!s)return;
+  const half=g.campaignPath==="grid"?92:118;
+  const rx=g.px-z.x,ry=g.py-z.y;
+  const lateral=-Math.sin(angle)*rx+Math.cos(angle)*ry;
+  const bias=g.campaignPath==="grid"?150:90;
+  const gap=Math.max(-380,Math.min(380,lateral+(g.waveRandom()<0.5?-bias:bias)));
+  s.line={angle,gap,half};
+}
 const nodeRadius = 62;
 const activation = 1.05;
 const ventRadius = 126;
@@ -121,10 +133,10 @@ export function tickBossCircuit(g: Game, z: Zombie, dt: number): void {
   s.cadence -= dt;
   if (s.cadence > 0 || !s.nodes.length) return;
   // Do not stack a newly warned floor hazard during active boss execution.
-  if (z.phaseT > 0 || z.atk && z.atkStage === 1) return;
+  if (z.phaseT > 0 || z.atk) return;
   const nearest = s.nodes.map((node,i)=>({i,d:Math.hypot(g.px-node.x,g.py-node.y)})).sort((a,b)=>a.d-b.d);
   s.active = [nearest[0].i];
-  if (z.bphase === 3 && nearest.length >= 3) {
+  if ((z.bphase === 3 || g.campaignPath === "grid" && z.bphase === 2) && nearest.length >= 3) {
     const second = nearest.find((p,j)=>j>0 && Math.hypot(s.nodes[p.i].x-s.nodes[s.active[0]].x,s.nodes[p.i].y-s.nodes[s.active[0]].y)>ventRadius*2.35);
     if (second && g.campaignPath !== "shelter") s.active.push(second.i);
   }
@@ -189,6 +201,24 @@ export function drawBossCircuit(ctx: CanvasRenderingContext2D, g: Game): void {
       s.kind === "city" ? "رله · داخل دایره بمان" : i === 0 ? "تثبیت‌کنندهٔ گرداب" : "تثبیت‌کنندهٔ قرنطینه";
     ctx.strokeStyle = "#10121e"; ctx.lineWidth=4; ctx.strokeText(label,n.x,n.y-18);
     ctx.lineWidth=2.5; ctx.fillText(label,n.x,n.y-18);
+  }
+  if (z.atk === "wall" && z.atkStage === 0 && s.line) {
+    const {angle,gap,half}=s.line;
+    const px=-Math.sin(angle),py=Math.cos(angle);
+    const line=(from:number,to:number)=>{
+      ctx.beginPath();ctx.moveTo(z.x+px*from,z.y+py*from);ctx.lineTo(z.x+px*to,z.y+py*to);ctx.stroke();
+    };
+    ctx.globalAlpha=0.9;ctx.lineWidth=7;ctx.setLineDash([12,7]);ctx.strokeStyle=z.boss!.colors.glow;
+    line(-560,gap-half);line(gap+half,560);
+    ctx.setLineDash([3,5]);ctx.strokeStyle="#baffcc";ctx.lineWidth=4;line(gap-half,gap+half);
+    ctx.setLineDash([]);
+    ctx.fillStyle="#baffcc";ctx.strokeStyle="#10121e";
+    ctx.strokeText("شکاف امن",z.x+px*gap,z.y+py*gap-16);
+    ctx.fillText("شکاف امن",z.x+px*gap,z.y+py*gap-16);
+  }
+  if (z.atk === "vortex" && z.atkStage === 0) {
+    ctx.strokeStyle=z.boss!.colors.glow;ctx.globalAlpha=0.83;ctx.lineWidth=3;
+    ctx.setLineDash([7,9]);ctx.beginPath();ctx.arc(z.x,z.y,330,0,TAU);ctx.stroke();ctx.setLineDash([]);
   }
   if (s.kind === "city" && s.nodes.some(n=>!n.off)) {
     const half = s.nodes.filter(n=>!n.off).length > 1 ? 1.1 : 0.64;

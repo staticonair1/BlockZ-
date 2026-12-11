@@ -1,3 +1,4 @@
+import { drawSectorObjective } from "./sectorObjectiveDraw";
 import { drawBossCircuit } from "./bossCircuit";
 /**
  * render.ts — world + entity rendering (canvas 2D) with view culling and a pre-rendered static layer.
@@ -310,6 +311,7 @@ function renderDangerOverlay(ctx: CanvasRenderingContext2D, g: Game): void {
       renderEnemyCue(ctx, g, z);
     }
   }
+  drawSectorObjective(ctx,g.sectorObjective,g.zoom);
   drawBossCircuit(ctx, g);
   ctx.restore();
 }
@@ -490,7 +492,7 @@ function renderScreenFx(ctx: CanvasRenderingContext2D, g: Game, W: number, H: nu
 
   // weather
   const wth = map.weather;
-  if (wth !== "none" && g.weatherP.length) {
+  if (wth !== "none" && g.weatherP.length && !reducedMotion(g.lowFx(), g.settings.shake)) {
     ctx.save();
     const t = g.time;
     for (const p of g.weatherP) {

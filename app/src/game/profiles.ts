@@ -6,6 +6,7 @@
  */
 
 import { intactCampaign, type CampaignSave } from "./campaign";
+import { audioVolume } from "./audio";
 import { storage } from "./storage";
 import { LEGACY_CHARS, type MissionType } from "./data";
 
@@ -64,6 +65,8 @@ export interface ProfileSave {
 export interface Settings {
   sfx: boolean;
   music: boolean;
+  sfxVolume: number; // 0..1, independent of music
+  musicVolume: number; // 0..1, independent of effects
   autoAim: boolean;
   shake: number;        // 0..1
   quality: "auto" | "low" | "med" | "high";
@@ -76,11 +79,12 @@ export interface Settings {
 
 export function defaultSettings(): Settings {
   const touch = typeof navigator !== "undefined" && (navigator.maxTouchPoints > 0);
-  return { sfx: true, music: true, autoAim: touch, shake: 1, quality: "auto", dmgNumbers: true, vibrate: true, leftHanded: false, hudScale: 1, showFps: false };
+  return { sfx: true, music: true, sfxVolume: 1, musicVolume: 1, autoAim: touch, shake: 1, quality: "auto", dmgNumbers: true, vibrate: true, leftHanded: false, hudScale: 1, showFps: false };
 }
 
 export function loadSettings(): Settings {
-  return { ...defaultSettings(), ...storage.get<Partial<Settings>>("settings", {}) };
+  const raw = storage.get<Partial<Settings> | null>("settings", {}) ?? {};
+  return { ...defaultSettings(), ...raw, sfxVolume: audioVolume(raw.sfxVolume), musicVolume: audioVolume(raw.musicVolume) };
 }
 export function saveSettings(s: Settings): void {
   storage.set("settings", s);

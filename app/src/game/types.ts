@@ -82,7 +82,7 @@ export interface Zone {
 
 export interface BeamFx { alive: boolean; x1: number; y1: number; x2: number; y2: number; life: number; maxLife: number; color: string; width: number }
 
-export type TeleFx = "slam" | "meteor" | "spike" | "bolt" | "blast" | "lockshot" | "vortexEnd";
+export type TeleFx = "warning" | "slam" | "meteor" | "spike" | "bolt" | "blast" | "lockshot" | "vortexEnd";
 export interface Telegraph {
   alive: boolean;
   shape: "circle" | "line";

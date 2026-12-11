@@ -1,3 +1,4 @@
+import { waveVariant, type Variant } from "./sectorVariants";
 /**
  * enemies.ts — zombie spawning (pack patterns, themes, elites, mutators) and per-kind AI.
  */
@@ -11,6 +12,9 @@ import { updateBoss, initBoss } from "./bosses";
 const random = (g: Game) => g.campaignSector ? g.waveRandom() : Math.random();
 
 // State follows the pooled enemy instance only until its next spawn.
+const variants = new WeakMap<Zombie,{v:Variant;cd:number;warn:number;x:number;y:number}>();
+const introduced = new WeakMap<Game,{wave:number;seed:number}>();
+export const resetVariantBeat = (g:Game):void => {introduced.delete(g);};
 const wallSlide = new WeakMap<Zombie, { points: Array<[number,number]>; ttl: number }>();
 const WALK_STEPS = [0.55, -0.55, 1.05, -1.05, 1.55, -1.55, 2.0, -2.0];
 const HEAVY_CAP: Partial<Record<ZombieKind, (w: number) => number>> = {
@@ -18,7 +22,7 @@ const HEAVY_CAP: Partial<Record<ZombieKind, (w: number) => number>> = {
 };
 
 export function placeZombie(g: Game, z: Zombie, kind: ZombieKind, x: number, y: number, hpMul: number, speedMul: number): void {
-  wallSlide.delete(z);
+  wallSlide.delete(z); variants.delete(z);
   const def = ZOMBIES[kind];
   z.kind = kind; z.def = def; z.boss = null; z.elite = false; z.affix = null;
   z.x = x; z.y = y;
@@ -127,21 +131,35 @@ export function updateSpawning(g: Game, dt: number): void {
   const center = cutoff ?? spawnPos(g, pattern, side);
   if (!center) { g.spawnT = 0.35; return; }
   let spawned = 0;
+  const last = introduced.get(g);
+  const twist = g.campaignSector && !cutoff && (last?.wave !== g.wave || last.seed !== g.runSeed) ? waveVariant(g.wave,g.campaignSector) : null;
   for (let i = 0; i < pack; i++) {
     const spread = cutoff ? 32 : 70;
     let p = cutoff || pattern === "ring" || herdKind ? {x:center.x+rand(-spread,spread), y:center.y+rand(-spread,spread)} : spawnPos(g, pattern, side);
     if (!p) continue;
     p = { x: Math.max(40, Math.min(g.aw - 40, p.x)), y: Math.max(40, Math.min(g.ah - 40, p.y)) };
     if (hasLatePressure(g) && (Math.hypot(p.x-g.px,p.y-g.py)<425 || g.hitObstacle(p.x,p.y,26))) p = center;
+    let kind: ZombieKind = cutoff ? (i === 0 && g.wave >= 30 ? "leaper" : "runner") : herdKind ?? pickKind(g);
+    // A herd kind is picked once, so re-check each member as living slots fill.
+    // Avoid spawning a whole pack of medics/snipers through a single permitted choice.
+    if (twist && spawned === 0) kind = twist.kind;
+    const capForKind = HEAVY_CAP[kind];
+    if (g.campaignSector && capForKind && aliveOfKind(g, kind) >= capForKind(g.wave)) kind = pickKind(g);
     const z = obtain(g.zombies);
     if (!z) break;
-    let kind: ZombieKind = cutoff ? (i === 0 && g.wave >= 30 ? "leaper" : "runner") : herdKind ?? pickKind(g);
     spawned++;
     const wantElite = g.eliteQueue > 0 || (g.wave >= 6 && random(g) < Math.min(0.2, 0.05 + g.wave * 0.004) * (g.mutator === "frenzy" ? 2.4 : 1));
     if (g.eliteQueue > 0) { g.eliteQueue--; if (kind === "swarmer" || kind === "mini") kind = "brute"; }
     placeZombie(g, z, kind, Math.max(40, Math.min(g.aw - 40, p.x)), Math.max(40, Math.min(g.ah - 40, p.y)), g.scale.hpMul, g.scale.speedMul);
+    if (twist && spawned === 1 && kind === twist.kind) {
+      variants.set(z,{v:twist,cd:3.5,warn:0,x:0,y:0});
+      introduced.set(g,{wave:g.wave,seed:g.runSeed});
+      z.def = {...z.def, faName:twist.label, colors:{...z.def.colors,eye:twist.tone,cloth:twist.tone}};
+      z.spawnT=Math.max(z.spawnT,0.9);
+      g.toast(`دشمن ویژه: ${twist.label}`,twist.tone);
+    }
     if (cutoff) { z.spawnT = Math.max(z.spawnT, 0.85); z.strafe = 1; }
-    if (!cutoff && wantElite && kind !== "swarmer" && kind !== "mini") makeElite(g, z);
+    if (!variants.has(z) && !cutoff && wantElite && kind !== "swarmer" && kind !== "mini") makeElite(g, z);
     if (g.mutator === "resurge") z.resurge = true;
   }
   g.zombiesLeft -= spawned;
@@ -231,7 +249,27 @@ export function updateZombies(g: Game, dt: number): void {
       updateBoss(g, z, dt, dist, nx, ny);
     } else {
       z.alpha = z.kind === "ghost" ? 0.55 + Math.sin(z.phase * 0.3) * 0.15 : z.alpha < 1 ? Math.min(1, z.alpha + dt * 3) : 1;
-      runAI(g, z, dt, dist, nx, ny, spd);
+      const special=variants.get(z);
+      const effective= special?.v.tactic==="cut" && dist>160 && Math.hypot(g.pvx,g.pvy)>65 ?
+        Math.atan2(g.py+g.pvy*0.65-z.y,g.px+g.pvx*0.65-z.x):null;
+      if(effective!==null)stepPursuit(g,z,effective,spd,dt);
+      else runAI(g, z, dt, dist, nx, ny, spd);
+      if(special && special.v.tactic!=="cut"){
+        special.cd-=dt;
+        if(special.warn>0){
+          special.warn-=dt;
+          if(z.flash>0.6 && special.v.tactic==="jam"){special.warn=0;special.cd=4;}
+          else if(special.warn<=0){
+            g.addZone(special.x,special.y,65,special.v.tactic==="wake"?11:8,2.1,false,special.v.tone,
+              special.v.tactic==="wake"?"fire":"shock");
+          }
+        }else if(special.cd<=0&&dist<490){
+          special.cd=5.8;special.warn=1.15;
+          special.x=g.px;special.y=g.py;
+          // Neutral visual telegraph; actual gameplay zone is applied only on the next timer.
+          g.tele("circle",special.x,special.y,65,1.15,"warning",0,special.v.tone);
+        }
+      }
     }
 
     // affix behaviours

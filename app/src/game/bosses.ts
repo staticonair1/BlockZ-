@@ -6,7 +6,8 @@ import type { Game } from "./game";
 import type { Zombie } from "./types";
 import type { BossAttack } from "./data";
 import { spawnMinion } from "./enemies";
-import { circuitAttacks, forgetBossCircuit, tickBossCircuit } from "./bossCircuit";
+import { circuitAttacks, circuitVentBusy, forgetBossCircuit, isFinalCircuitBoss, prepareCircuitWall, tickBossCircuit, wallGeometry } from "./bossCircuit";
+import { clearBossLane, planBossRoute } from "./bossRoute";
 
 const TIMING: Record<BossAttack, { wind: number; exec: number; rec: number }> = {
   burst: { wind: 0.6, exec: 0.35, rec: 0.7 }, spiral: { wind: 0.5, exec: 2.6, rec: 0.8 }, volley: { wind: 0.5, exec: 0.9, rec: 0.6 },
@@ -19,10 +20,12 @@ const TIMING: Record<BossAttack, { wind: number; exec: number; rec: number }> = 
 
 const rr = (g: Game, min: number, max: number) => min + g.waveRandom() * (max-min);
 
-const RANGED = new Set(["titan", "phantom", "venom", "necro", "warden", "hive"]);
+const RANGED = new Set(["titan", "phantom", "venom", "necro", "warden", "hive", "circuit-ghost", "circuit-core"]);
+const routes = new WeakMap<Zombie,{ x:number; y:number; expires:number; points:{x:number;y:number}[] }>();
 
 export function initBoss(z: Zombie): void {
   forgetBossCircuit(z);
+  routes.delete(z);
   z.bphase = 1; z.atk = null; z.atkStage = 0; z.atkT = 0; z.nextT = 2.6; z.phaseT = 0; z.lastAtk = null; z.auxT = 0; z.atkN = 0; z.alpha = 1;
 }
 
@@ -63,7 +66,25 @@ export function updateBoss(g: Game, z: Zombie, dt: number, dist: number, nx: num
   // idle movement
   const pref = RANGED.has(b.id) ? 340 : 190;
   const spd = z.speed * speedMul;
-  if (dist > pref + 50) {
+  if (dist > pref + 50 && isFinalCircuitBoss(z)) {
+    const radius = b.radius * 1.12;
+    const target = { x:g.px, y:g.py };
+    let route = routes.get(z);
+    if (!route || (g.time >= route.expires && Math.hypot(route.x-target.x,route.y-target.y)>110) ||
+        (g.time >= route.expires && !route.points.length)) {
+      route = {...target,expires:g.time+0.65,points:planBossRoute(z,target,g.obstacles,radius,g.aw,g.ah)};
+      routes.set(z,route);
+    }
+    while(route.points.length && Math.hypot(z.x-route.points[0].x,z.y-route.points[0].y)<8)route.points.shift();
+    const p = route.points[0];
+    if(p) {
+      const d=Math.hypot(p.x-z.x,p.y-z.y), k=Math.min(spd*dt,d)/Math.max(1,d);
+      const next = {x:z.x+(p.x-z.x)*k,y:z.y+(p.y-z.y)*k};
+      if (clearBossLane(z,next,g.obstacles,b.radius*0.88)) {z.x=next.x;z.y=next.y;}
+      else if(g.time>=route.expires) route.points=[];
+    }
+  }
+  else if (dist > pref + 50) {
     // When the direct lane intersects a wall, try an open tangent before pushing into it.
     const look = Math.max(64, b.radius * 1.65);
     const blocked = (a: number) => {
@@ -80,7 +101,7 @@ export function updateBoss(g: Game, z: Zombie, dt: number, dist: number, nx: num
   else if (dist < pref - 70) { z.x -= nx * spd * 0.7 * dt; z.y -= ny * spd * 0.7 * dt; }
   else { z.x += Math.cos(toP + z.strafe * 1.5708) * spd * 0.5 * dt; z.y += Math.sin(toP + z.strafe * 1.5708) * spd * 0.5 * dt; }
   z.nextT -= dt;
-  if (z.nextT <= 0) pickAttack(g, z, toP);
+  if (z.nextT <= 0 && !circuitVentBusy(z)) pickAttack(g, z, toP);
 }
 
 function pickAttack(g: Game, z: Zombie, toP: number): void {
@@ -122,6 +143,7 @@ function startAttack(g: Game, z: Zombie, a: BossAttack, toP: number): void {
       z.ty = Math.max(100, Math.min(g.ah - 100, g.py + Math.sin(ang) * 230));
       break;
     }
+    case "wall": prepareCircuitWall(g,z,toP); break;
     case "charge": z.atkN = 0; break;
     default: break;
   }
@@ -245,11 +267,12 @@ function fan(g: Game, z: Zombie, n: number, spread: number, speed: number, dmg: 
 
 function wall(g: Game, z: Zombie): void {
   const b = z.boss!;
-  const a0 = Math.atan2(g.py - z.y, g.px - z.x);
+  const fixed = wallGeometry(z);
+  const a0 = fixed?.angle ?? Math.atan2(g.py - z.y, g.px - z.x);
   const px = -Math.sin(a0), py = Math.cos(a0);
-  const gap = rr(g, -380, 380);
+  const gap = fixed?.gap ?? rr(g, -380, 380);
   for (let s = -560; s <= 560; s += 42) {
-    if (Math.abs(s - gap) < 78) continue;
+    if (Math.abs(s - gap) < (fixed?.half ?? 78)) continue;
     const x = z.x + px * s, y = z.y + py * s;
     g.fireEBullet(x, y, Math.cos(a0) * 235, Math.sin(a0) * 235, b.damage * 0.5, 4.5, { color: b.colors.glow, r: 6 });
   }
@@ -300,7 +323,7 @@ function tickExec(g: Game, z: Zombie, a: BossAttack, dt: number, dist: number, t
       if (g.hitObstacle(nx2, ny2, 24) || nx2 < 40 || nx2 > g.aw - 40 || ny2 < 40 || ny2 > g.ah - 40) {
         z.atkT = 0; g.shake(10); g.audio.sfx("explode");
         for (let i = 0; i < 12; i++) g.spawnParticle(z.x, z.y, "#a8b8c8", 4, 220, 0.5, 200);
-        g.tele("circle", z.x, z.y, 110, 0.05, "slam", dmg * 0.6, col);
+        g.tele("circle", z.x, z.y, 110, isFinalCircuitBoss(z) ? 0.55 : 0.05, "slam", dmg * 0.6, col);
       } else { z.x = nx2; z.y = ny2; }
       if (((g.time * 30) | 0) % 2 === 0) g.spawnParticle(z.x, z.y, col, 3, 60, 0.3);
       if (dist < z.def.radius + 24 && z.hitFlag <= 0) { z.hitFlag = 1; g.hurtPlayer(dmg * 1.3, Math.cos(z.angle), Math.sin(z.angle), z); }
@@ -332,7 +355,7 @@ function tickExec(g: Game, z: Zombie, a: BossAttack, dt: number, dist: number, t
     }
     case "wall": {
       z.auxT -= dt;
-      if (z.auxT <= 0 && ph >= 3 && z.atkN === 0) { z.atkN = 1; wall(g, z); }
+      if (z.auxT <= 0 && ph >= 3 && z.atkN === 0 && !isFinalCircuitBoss(z)) { z.atkN = 1; wall(g, z); }
       break;
     }
     case "shield": {
