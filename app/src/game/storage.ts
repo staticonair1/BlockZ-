@@ -6,20 +6,21 @@
 const PREFIX = "game.";
 
 export const storage = {
-  get<T>(key: string, fallback: T): T {
-    try {
-      const raw = localStorage.getItem(PREFIX + key);
-      return raw === null ? fallback : (JSON.parse(raw) as T);
-    } catch {
-      return fallback;
-    }
+  read<T>(key: string): { state: "ok"; value: T } | { state: "missing" | "corrupt" | "blocked" } {
+    let raw: string | null;
+    try { raw = localStorage.getItem(PREFIX + key); }
+    catch { return { state: "blocked" }; }
+    if (raw === null) return { state: "missing" };
+    try { return { state: "ok", value: JSON.parse(raw) as T }; }
+    catch { return { state: "corrupt" }; }
   },
-  set<T>(key: string, value: T): void {
-    try {
-      localStorage.setItem(PREFIX + key, JSON.stringify(value));
-    } catch {
-      // fails silently when storage is full/in private mode, without affecting the game
-    }
+  get<T>(key: string, fallback: T): T {
+    const read = this.read<T>(key);
+    return read.state === "ok" ? read.value : fallback;
+  },
+  set<T>(key: string, value: T): boolean {
+    try { localStorage.setItem(PREFIX + key, JSON.stringify(value)); return true; }
+    catch { return false; }
   },
   remove(key: string): void {
     try {

@@ -101,9 +101,12 @@ export function startGame(canvas: HTMLCanvasElement): void {
   canvas.addEventListener("touchstart", preventDefault, { passive: false });
   canvas.addEventListener("touchmove", preventDefault, { passive: false });
 
-  // save when the app goes to the background (Android/iOS)
-  const onHide = () => { if (document.hidden) { game.save(); if (game.state === "playing") game.togglePause(); } };
+  // Multiple lifecycle paths are possible in WebView and Windows. All are idempotent.
+  const suspend = () => { game.save(); if (game.state === "playing") game.togglePause(); };
+  const onHide = () => { if (document.hidden) suspend(); };
   document.addEventListener("visibilitychange", onHide);
+  window.addEventListener("pagehide", suspend);
+  window.addEventListener("blur", suspend);
 
   window.__gameProbe = () => ({ x: game.px, y: game.py, z: game.py });
   (window as unknown as { __game?: Game }).__game = game;
@@ -115,6 +118,8 @@ export function startGame(canvas: HTMLCanvasElement): void {
       window.removeEventListener("resize", resize);
       window.removeEventListener("orientationchange", resize);
       document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", suspend);
+      window.removeEventListener("blur", suspend);
       canvas.removeEventListener("touchstart", preventDefault);
       canvas.removeEventListener("touchmove", preventDefault);
       input.dispose();

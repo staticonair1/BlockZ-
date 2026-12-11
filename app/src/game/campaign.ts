@@ -1,4 +1,4 @@
-import { BOSSES, MAPS, type BossDef, type MapDef, type PerkDef, type WaveKind } from "./data";
+import { BOSSES, MAPS, PERKS, UPGRADES, WEAPONS, type BossDef, type MapDef, type PerkDef, type WaveKind } from "./data";
 import type { Checkpoint } from "./profiles";
 
 export const CAMPAIGN_WAVES = 100;
@@ -29,12 +29,27 @@ export interface SectorSave { best: number; resume?: RunSave; milestone?: RunSav
 export interface CampaignSave { version: 1; last: Sector; sectors: Partial<Record<Sector, SectorSave>> }
 export const newCampaign = (): CampaignSave => ({version: 1, last: "city", sectors: {}});
 const knownRole = (r: Role) => ROLES.some(x => x.id === r);
-function validRun(r: RunSave | undefined): r is RunSave {
+export function validRun(r: RunSave | undefined): r is RunSave {
   return !!r && Number.isInteger(r.wave) && r.wave >= 1 && r.wave <= CAMPAIGN_WAVES &&
-    Number.isFinite(r.seed) && Number.isFinite(r.hp) && Number.isFinite(r.maxHp) && r.maxHp > 0 &&
+    ["seed","hp","maxHp","x","y","ammo","secondaryAmmo","score","kills","savedAt","skillCd","dashCd","rerolls"].every(k => Number.isFinite(r[k as keyof RunSave])) &&
+    r.maxHp > 0 && r.hp > 0 && typeof r.charId === "string" && typeof r.weaponId === "string" &&
     ["playing", "shop", "perk", "circuitBrief"].includes(r.phase) && knownRole(r.role) &&
-    Array.isArray(r.choices) && Array.isArray(r.offers) && Array.isArray(r.perks) && Array.isArray(r.revives) &&
-    !!r.upgrades && typeof r.upgrades === "object";
+    [r.choices,r.perks].every(a => Array.isArray(a) && a.every(x => typeof x === "string")) &&
+    Array.isArray(r.offers) && r.offers.every(o => o && ["perk","weapon","stat","shield","heal"].includes(o.kind) && typeof o.ref === "string" && Number.isFinite(o.cost) && o.cost >= 0 &&
+      (o.kind === "perk" ? PERKS.some(p => p.id === o.ref) :
+       o.kind === "weapon" ? WEAPONS.some(w => w.id === o.ref) :
+       o.kind === "stat" ? UPGRADES.some(u => u.id === o.ref) : true)) &&
+    Array.isArray(r.revives) && r.revives.every(Number.isFinite) &&
+    !!r.upgrades && typeof r.upgrades === "object" && !Array.isArray(r.upgrades) &&
+    Object.values(r.upgrades).every(Number.isFinite);
+}
+
+export function intactCampaign(value: CampaignSave | undefined): boolean {
+  if (value === undefined) return true; // legacy profiles
+  return !!value && value.version === 1 && !!value.sectors && typeof value.sectors === "object" &&
+    CAMPAIGN_MAPS.some(m => m.id === value.last) &&
+    Object.values(value.sectors).every(s => s && Number.isInteger(s.best) && s.best >= 0 && s.best <= CAMPAIGN_WAVES &&
+    (!("resume" in s) || validRun(s.resume)) && (!("milestone" in s) || validRun(s.milestone)));
 }
 export function normalizeCampaign(value?: CampaignSave): CampaignSave {
   const out = newCampaign();

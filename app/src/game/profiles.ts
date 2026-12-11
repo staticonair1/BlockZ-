@@ -5,7 +5,7 @@
  * to defaults instead of throwing.
  */
 
-import type { CampaignSave } from "./campaign";
+import { intactCampaign, type CampaignSave } from "./campaign";
 import { storage } from "./storage";
 import { LEGACY_CHARS, type MissionType } from "./data";
 
@@ -111,6 +111,8 @@ export function todayKey(): string {
 export class Profiles {
   list: ProfileInfo[] = [];
   currentId: string | null = null;
+  saveWarning: "recovered" | "partial" | "blocked" | null = null;
+  private readOnly = new Set<string>();
 
   constructor() {
     this.load();
@@ -145,6 +147,8 @@ export class Profiles {
   remove(id: string): void {
     this.list = this.list.filter((p) => p.id !== id);
     storage.remove("blockz2.save." + id);
+    storage.remove("blockz2.backup." + id);
+    this.readOnly.delete(id);
     if (this.currentId === id) this.currentId = this.list[0]?.id ?? null;
     this.persist();
   }
@@ -169,18 +173,49 @@ export class Profiles {
     if (p) { p.color = color; this.persist(); }
   }
 
+  private safeShape(raw: unknown): raw is Partial<ProfileSave> {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+    const o = raw as Partial<ProfileSave>;
+    return (o.coins === undefined || Number.isFinite(o.coins)) &&
+      (o.gems === undefined || Number.isFinite(o.gems)) &&
+      [o.unlocked, o.unlockedChars, o.skinsOwned, o.activeBoosters, o.achClaimed]
+        .every(a => a === undefined || Array.isArray(a) && a.every(x => typeof x === "string")) &&
+      (o.missions === undefined || !!o.missions && typeof o.missions.day === "string" && Array.isArray(o.missions.items)) &&
+      (o.daily === undefined || !!o.daily && typeof o.daily.lastClaim === "string");
+  }
+
   readSave(id: string): ProfileSave {
-    const raw = storage.get<Partial<ProfileSave> | null>("blockz2.save." + id, null);
+    const current = storage.read<Partial<ProfileSave>>("blockz2.save." + id);
+    const backup = storage.read<Partial<ProfileSave>>("blockz2.backup." + id);
     const base = defaultSave();
+    this.saveWarning = null; this.readOnly.delete(id);
+    let raw = current.state === "ok" && this.safeShape(current.value) ? current.value : null;
+    const fallback = backup.state === "ok" && this.safeShape(backup.value) && intactCampaign(backup.value.campaign) ? backup.value : null;
+    if (raw && !intactCampaign(raw.campaign)) {
+      if (raw.campaign?.version === 1 && fallback?.campaign) { raw = {...raw, campaign:fallback.campaign}; this.saveWarning = "recovered"; }
+      else { this.saveWarning = "partial"; this.readOnly.add(id); }
+    } else if (!raw) {
+      if (current.state === "blocked") { this.saveWarning = "blocked"; this.readOnly.add(id); }
+      else if (fallback) { raw = fallback; this.saveWarning = "recovered"; }
+      else if (current.state !== "missing") { this.saveWarning = "partial"; this.readOnly.add(id); }
+    }
     if (!raw) return base;
     const merged: ProfileSave = { ...base, ...raw };
-    // legacy migration: older saves had all six original characters selectable
     if (!raw.unlockedChars) merged.unlockedChars = [...LEGACY_CHARS];
+    else merged.unlockedChars = [...raw.unlockedChars];
     if (!merged.unlockedChars.includes(merged.selectedChar)) merged.unlockedChars.push(merged.selectedChar);
     return merged;
   }
 
-  writeSave(id: string, save: ProfileSave): void {
-    storage.set("blockz2.save." + id, save);
+  writeSave(id: string, save: ProfileSave): boolean {
+    if (this.readOnly.has(id)) return false;
+    const key = "blockz2.save." + id;
+    const old = storage.read<ProfileSave>(key);
+    if (old.state === "ok" && this.safeShape(old.value) && intactCampaign(old.value.campaign)) {
+      const prior = JSON.stringify(old.value), next = JSON.stringify(save);
+      if (prior === next) return true;
+      storage.set("blockz2.backup." + id, old.value);
+    }
+    return storage.set(key, save);
   }
 }

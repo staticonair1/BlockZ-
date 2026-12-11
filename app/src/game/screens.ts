@@ -287,6 +287,18 @@ function screenCampaign(ui: Ui, g: Game): void {
       y += 51;
     }
   }
+  if (isUnlocked(g.campaign, selected.id)) {
+    const row = Math.max(50, Math.ceil(44 / ui.u));
+    ui.text("تمرین آزاد · بدون ذخیرهٔ پیشرفت", ui.VW / 2, y + 9,
+      { size: 13, color: "#b2c1d0", align: "center", maxW: w });
+    y += 24;
+    const half = (w - 10) / 2;
+    ui.button(x + half + 10, y, half, row, "تمرین موج ۲۱",
+      () => g.startCircuitPractice(selected.id, 21), { color: "#7de3ff", size: 15 });
+    ui.button(x, y, half, row, "تمرین باس موج ۱۰۰",
+      () => g.startCircuitPractice(selected.id, 100), { color: "#ffd095", size: 15 });
+    y += row + 9;
+  }
   ui.endScroll(y + 8);
 }
 
@@ -296,25 +308,33 @@ function screenCircuitBrief(ui: Ui, g: Game): void {
   const decidingStory = !g.campaignPath;
   const top = header(ui, g, decidingStory ? "پیام رادیویی · آخرین مدار" : "Hell Generation · انتخاب اختیاری", () => g.quitToMenu(), false);
   const {x,w} = contentBox(ui);
-  ui.beginScroll(top, ui.VH - ui.safe.b - 4);
+  // 44 CSS-pixel minimum for primary actions on a small horizontal phone.
+  const row = Math.max(50, Math.ceil(44 / ui.u));
+  const footer = decidingStory ? 4 : row + 12;
+  ui.beginScroll(top, ui.VH - ui.safe.b - footer);
   let y = top + 8;
-  ui.wrap(decidingStory ? DIRECTIVES[sector].signal : "قرارداد تا پایان این نقشه فعال می‌ماند. برای اتمام داستان اجباری نیست.",
-    ui.VW / 2, y + 5, w - 16, 13, "#a9bbcc", "center", 1.4);
-  y += 44;
+  const brief = decidingStory ? DIRECTIVES[sector].signal : "قرارداد تا پایان این نقشه فعال می‌ماند. برای اتمام داستان اجباری نیست.";
+  y += ui.wrap(brief, ui.VW / 2, y + 8, w - 24, 15, "#c7d6e5", "center", 1.4) + 24;
   if (decidingStory) {
     for (const id of ["shelter","grid"] as const) {
       const [label,detail] = DIRECTIVES[sector][id].split(" | ");
-      ui.button(x,y,w,46,label,()=>g.choosePath(id),{color:id==="shelter"?"#6ee7a0":"#ffb02e",sub:detail,size:15});
-      y += 54;
+      ui.button(x,y,w,row,label,()=>g.choosePath(id),{color:id==="shelter"?"#6ee7a0":"#ffb02e",sub:detail,size:16});
+      y += row + 9;
     }
   } else {
-    // When the intermission returns after reload these offers are identical.
     for (const c of CONTRACTS) {
-      ui.button(x,y,w,44,c.label,()=>g.chooseContract(c.id),{color:c.id==="none"?"#7de3ff":"#ff9461",sub:c.detail,size:14});
-      y += 50;
+      if (c.id === "none") continue;
+      ui.button(x,y,w,row,c.label,()=>g.chooseContract(c.id),{color:"#ff9461",sub:c.detail,size:16});
+      y += row + 9;
     }
   }
   ui.endScroll(y+6);
+  if (!decidingStory) {
+    // Declining the optional challenge always stays visible and outside the scroll clip.
+    ui.footer(footer);
+    ui.button(x, ui.VH - ui.safe.b - row - 5, w, row, "ادامه بدون قرارداد",
+      () => g.chooseContract("none"), { color: "#7de3ff", sub: "ریتم استاندارد و سکهٔ معمولی", size: 16 });
+  }
 }
 
 // ================================================================ select (character + difficulty + weapon + boosters)

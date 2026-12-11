@@ -5,16 +5,20 @@ import type { Game } from "./game";
 import { ZOMBIES, ELITE_AFFIXES, waveComposition, type ZombieKind, type EliteAffix } from "./data";
 import type { Zombie } from "./types";
 import { obtain, rr } from "./util";
-import { directorBudget, hasLatePressure, interceptAngle, interceptorOrigin, nextBeat, threatWeight } from "./battlePressure";
+import { allowRangedThreat, directorBudget, hasLatePressure, interceptAngle, interceptorOrigin, nextBeat, threatWeight } from "./battlePressure";
 import { updateBoss, initBoss } from "./bosses";
 
 const random = (g: Game) => g.campaignSector ? g.waveRandom() : Math.random();
 
+// State follows the pooled enemy instance only until its next spawn.
+const wallSlide = new WeakMap<Zombie, { points: Array<[number,number]>; ttl: number }>();
+const WALK_STEPS = [0.55, -0.55, 1.05, -1.05, 1.55, -1.55, 2.0, -2.0];
 const HEAVY_CAP: Partial<Record<ZombieKind, (w: number) => number>> = {
   tank: (w) => 2 + Math.floor(w / 10), sniper: () => 3, summoner: () => 3, medic: () => 3, screamer: () => 3, shocker: () => 4, bloater: (w) => 3 + Math.floor(w / 12), riot: (w) => 5 + Math.floor(w / 8),
 };
 
 export function placeZombie(g: Game, z: Zombie, kind: ZombieKind, x: number, y: number, hpMul: number, speedMul: number): void {
+  wallSlide.delete(z);
   const def = ZOMBIES[kind];
   z.kind = kind; z.def = def; z.boss = null; z.elite = false; z.affix = null;
   z.x = x; z.y = y;
@@ -281,6 +285,54 @@ function step(z: Zombie, ang: number, spd: number, dt: number): void {
   z.y += Math.sin(ang) * spd * dt;
 }
 
+/** Steer common pursuers around low-angle wall contacts; no teleport and no per-frame global pathfinding. */
+function stepPursuit(g: Game, z: Zombie, angle: number, spd: number, dt: number): void {
+  if (!g.campaignSector) { step(z, angle, spd, dt); return; }
+  const r = z.def.radius * z.def.scale;
+  const stride = Math.max(12, spd * dt * 5);
+  const canStep = (a: number) => {
+    const x = z.x + Math.cos(a) * stride, y = z.y + Math.sin(a) * stride;
+    return x >= 28 && y >= 28 && x <= g.aw - 28 && y <= g.ah - 28 &&
+      !g.hitObstacle(x, y, Math.max(4, r + 0.5));
+  };
+  const old = wallSlide.get(z);
+  if (old) {
+    old.ttl -= dt;
+    while(old.points.length && Math.hypot(z.x-old.points[0][0],z.y-old.points[0][1]) < Math.max(10,spd*dt*2)) old.points.shift();
+    if (old.ttl > 0 && old.points.length) {
+      const [x,y]=old.points[0];
+      const next=Math.atan2(y-z.y,x-z.x);
+      if(canStep(next)){step(z,next,spd,dt);return;}
+    }
+    wallSlide.delete(z);
+  }
+  if (canStep(angle)) { step(z, angle, spd, dt); return; }
+  const fx=z.x+Math.cos(angle)*stride,fy=z.y+Math.sin(angle)*stride;
+  const obstacle=g.obstacles.find(o=>Math.hypot(fx-Math.max(o.x,Math.min(fx,o.x+o.w)),fy-Math.max(o.y,Math.min(fy,o.y+o.h)))<r+1);
+  if(obstacle) {
+    const pad=r+16;
+    const l=obstacle.x-pad,t=obstacle.y-pad,h=obstacle.y+obstacle.h+pad,w=obstacle.x+obstacle.w+pad;
+    const route:Array<Array<[number,number]>> = [[ [l,t],[l,h] ],[[w,t],[w,h]],[[l,t],[w,t]],[[l,h],[w,h]]];
+    let best:Array<[number,number]>|null=null,cost=Infinity;
+    for(const pair of route)for(const route of [pair,[...pair].reverse()]){
+      const [[x,y],[xx,yy]]=route;
+      if(route.some(([x,y])=>x<32||y<32||x>g.aw-32||y>g.ah-32||g.hitObstacle(x,y,r+3)))continue;
+      if(!canStep(Math.atan2(y-z.y,x-z.x)))continue;
+      const d=Math.hypot(z.x-x,z.y-y)+Math.hypot(x-xx,y-yy)+Math.hypot(xx-g.px,yy-g.py);
+      if(d<cost){best=route;cost=d;}
+    }
+    if(best){
+      wallSlide.set(z,{points:[...best],ttl:Math.min(7,Math.max(1.2,cost/spd))});
+      step(z,Math.atan2(best[0][1]-z.y,best[0][0]-z.x),spd,dt);return;
+    }
+  }
+  for(const turn of WALK_STEPS){
+    const candidate=angle+turn*z.strafe;
+    if(canStep(candidate)){step(z,candidate,spd,dt);return;}
+  }
+  step(z, angle, spd, dt);
+}
+
 function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: number, spd: number): void {
   const toPlayer = Math.atan2(ny, nx);
   switch (z.kind) {
@@ -288,7 +340,7 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
       // curved flanking approach
       const w = dist > 150 ? Math.sin(z.phase * 0.12 + z.aiA) * 0.6 : 0;
       const angle = interceptAngle(g, z.kind, z.strafe, z.x, z.y, dist, z.aiA);
-      step(z, angle ?? toPlayer + w, spd, dt);
+      stepPursuit(g, z, angle ?? toPlayer + w, spd, dt);
       break;
     }
     case "swarmer": case "mini": {
@@ -320,12 +372,16 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
       else step(z, toPlayer + z.strafe * Math.PI / 2, spd * 0.6, dt);
       z.aiT -= dt;
       if (z.aiState === 0 && z.aiT <= 0) { z.aiState = 1; z.aiT = 0.7; }
-      else if (z.aiState === 1 && z.aiT <= 0) {
+      else if (z.aiState === 1 && z.flash > 0.45 && g.campaignSector) {
+        z.aiState = 0; z.aiT = 3.8;
+        g.addText(z.x, z.y - 35, "جیغ قطع شد", "#7de3ff");
+      } else if (z.aiState === 1 && z.aiT <= 0) {
+        if (!allowRangedThreat(g)) { z.aiT = 0.25; break; }
         z.aiState = 0; z.aiT = 6.5;
         g.audio.sfx("boss");
         for (let i = 0; i < 20; i++) { const a = (i / 20) * Math.PI * 2; g.spawnParticleV(z.x, z.y - 14, Math.cos(a) * 240, Math.sin(a) * 240, "#ff7ad9", 3, 0.5); }
         for (const o of g.zombies) if (o.alive && Math.hypot(o.x - z.x, o.y - z.y) < 480) o.buffT = Math.max(o.buffT, 5);
-        if (dist < 300) g.slowPlayerT = Math.max(g.slowPlayerT, 1.2);
+        if (dist < 300) g.slowPlayerT = Math.max(g.slowPlayerT, g.campaignSector ? 0.72 : 1.2);
         g.addText(z.x, z.y - 40, "جیغ!", "#ff7ad9");
       }
       break;
@@ -373,9 +429,13 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
       else step(z, toPlayer + z.strafe * Math.PI / 2, spd * 0.5, dt);
       z.aiT -= dt;
       if (z.aiT <= 0 && dist < 520) {
+        if (!allowRangedThreat(g)) { z.aiT = 0.25; break; }
         z.aiT = Math.max(2.2, 3.6 - g.wave * 0.04);
         g.tele("circle", g.px, g.py, 52, 0.85, "bolt", 20 + g.wave * 0.2, "#7de3ff");
-        if (g.wave >= 18) g.tele("circle", g.px + rr(-110, 110), g.py + rr(-110, 110), 46, 1.05, "bolt", 18, "#7de3ff");
+        if (g.wave >= 18 && (!g.campaignSector || g.perimeterPressure > 3)) {
+          const a=Math.atan2(g.pvy,g.pvx)+Math.PI/2*(random(g)<0.5?-1:1);
+          g.tele("circle", g.px + Math.cos(a)*110, g.py + Math.sin(a)*110, 46, 1.12, "bolt", 18, "#7de3ff");
+        }
       }
       break;
     }
@@ -388,6 +448,7 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
       else if (z.aiState === 1) {
         z.tx = g.px; z.ty = g.py - 10;
         if (z.aiT <= 0) {
+          if (!allowRangedThreat(g)) { z.aiT = 0.3; break; }
           z.aiState = 2; z.aiT = 0.75;
           const t = g.tele("line", z.x, z.y - 10, 0, 0.75, "lockshot", 22 + g.wave * 0.3, "#ff4d4d", { x2: z.tx, y2: z.ty, w: 8, tx: z.tx, ty: z.ty });
           if (t) { const a = Math.atan2(z.ty - (z.y - 10), z.tx - z.x); t.x2 = z.x + Math.cos(a) * 1100; t.y2 = z.y - 10 + Math.sin(a) * 1100; t.tx = t.x2; t.ty = t.y2; }
@@ -430,8 +491,8 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
       if (z.shootCd <= 0) {
         z.shootCd = Math.max(3.4, 6.2 - g.wave * 0.05);
         let alive = 0; for (const o of g.zombies) if (o.alive) alive++;
-        if (alive < 105) {
-          const n = 2 + (g.wave >= 20 ? 1 : 0);
+        if (alive < (hasLatePressure(g) ? 75 : 105)) {
+          const n = 2 + (g.wave >= 20 && (!g.campaignSector || g.perimeterPressure > 3) ? 1 : 0);
           for (let i = 0; i < n; i++) spawnMinion(g, g.wave >= 15 && i === 0 ? "runner" : "walker", z.x + rr(-40, 40), z.y + rr(-40, 40), 0.7);
           for (let i = 0; i < 10; i++) g.spawnParticle(z.x, z.y, "#e14dff", 3, 120, 0.5);
         }
@@ -454,6 +515,6 @@ function runAI(g: Game, z: Zombie, dt: number, dist: number, nx: number, ny: num
       break;
     }
     default:
-      step(z, toPlayer, spd, dt);
+      stepPursuit(g, z, toPlayer, spd, dt);
   }
 }

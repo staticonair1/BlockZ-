@@ -70,3 +70,32 @@ g.choosePath("shelter");assert.equal(g.campaignPath,"grid");
 g.chooseContract("overheat");g=make();g.continueCampaign();
 assert.equal(g.campaignContract,"overheat");assert.ok(g.state==="perk"||g.state==="shop");
 console.log("PASS story and optional Hell contract persist across cold reload");
+
+const replayProfile=g.profiles.current!.id;
+g.quitToMenu();
+const practiceBefore=JSON.stringify(g.profiles.readSave(replayProfile));
+g.go("campaign");g.startCircuitPractice("city",21);
+assert.equal(g.wave,21);assert.equal(g.circuitPractice,true);
+g.wallet.coins+=8500;g.save(true);g.quitToMenu();
+assert.equal(g.circuitPractice,false);
+assert.equal(JSON.stringify(g.profiles.readSave(replayProfile)),practiceBefore);
+g.startCircuitPractice("city",100);
+assert.equal(g.bossRef?.boss?.id,finalBoss("city").id);
+clear(g);
+assert.equal(g.circuitPractice,false);
+assert.equal(JSON.stringify(g.profiles.readSave(replayProfile)),practiceBefore);
+console.log("PASS practice at waves 21/100 cannot change save, wallet or map unlocks");
+
+const key="game.blockz2.save."+replayProfile, backupKey="game.blockz2.backup."+replayProfile;
+g.save(); // preserve a new known state and its previous version
+assert.ok(kv.has(backupKey));
+kv.set(key,"{not-json");
+g=make();
+assert.equal(g.profiles.saveWarning,"recovered");
+assert.ok(g.campaignResume);
+const raw=JSON.parse(kv.get(backupKey)!);
+raw.campaign.version=99;
+kv.set(key,JSON.stringify(raw));g=make();g.save(true);
+assert.equal(g.profiles.saveWarning,"partial");
+assert.equal(JSON.parse(kv.get(key)!).campaign.version,99);
+console.log("PASS corrupted primary fallback and no overwrite of unfamiliar schema");

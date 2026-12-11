@@ -31,6 +31,7 @@ export function render(ctx: CanvasRenderingContext2D, g: Game, _dt: number): voi
   const inRun = g.state === "playing" || g.state === "paused" || g.state === "perk" || g.state === "shop" || g.state === "circuitBrief" || g.state === "gameover";
   renderWorld(ctx, g, W, H, inRun);
   renderScreenFx(ctx, g, W, H, inRun);
+  if (inRun) renderDangerOverlay(ctx, g);
   ui.begin(ctx, g, W, H, g.state === "playing" ? g.settings.hudScale : 1);
   if (g.state === "playing") renderHud(ui, g);
   renderScreens(ui, g);
@@ -43,18 +44,21 @@ function vis(g: Game, x: number, y: number, m: number): boolean {
   return x > g.camX - m && x < g.camX + g.viewW + m && y > g.camY - m && y < g.camY + g.viewH + m;
 }
 
-function renderWorld(ctx: CanvasRenderingContext2D, g: Game, W: number, H: number, inRun: boolean): void {
-  const dpr = ctx.getTransform().a || 1;
-  void dpr;
+function worldTransform(ctx: CanvasRenderingContext2D, g: Game): void {
   let sx = 0, sy = 0;
   if (g.shakeT > 0 && g.shakeMag > 0 && !reducedMotion(g.lowFx(), g.settings.shake)) {
     const k = g.shakeMag * Math.min(1, g.shakeT / 0.22);
     sx = Math.sin(g.time * 119) * k; sy = Math.cos(g.time * 157) * k;
   }
-  ctx.save();
   ctx.translate(sx * g.zoom, sy * g.zoom);
   ctx.scale(g.zoom, g.zoom);
   ctx.translate(-g.camX, -g.camY);
+
+}
+
+function renderWorld(ctx: CanvasRenderingContext2D, g: Game, W: number, H: number, inRun: boolean): void {
+  ctx.save();
+  worldTransform(ctx, g);
 
   const map = g.map;
   const x0 = Math.max(0, g.camX), y0 = Math.max(0, g.camY);
@@ -76,34 +80,10 @@ function renderWorld(ctx: CanvasRenderingContext2D, g: Game, W: number, H: numbe
     drawTerrain(ctx, g, t);
   }
 
-  if (inRun) drawBossCircuit(ctx, g);
-
   // zones (under entities)
   for (const z of g.zones) {
     if (!z.alive || !vis(g, z.x, z.y, z.r + 40)) continue;
     drawZone(ctx, g, z);
-  }
-
-  // telegraphs
-  for (const t of g.teles) {
-    if (!t.alive) continue;
-    const f = Math.min(1, t.t / t.dur);
-    ctx.save();
-    if (t.shape === "circle") {
-      ctx.globalAlpha = 0.14 + 0.28 * f;
-      ctx.fillStyle = t.color;
-      ctx.beginPath(); ctx.arc(t.x, t.y, t.r, 0, 7); ctx.fill();
-      ctx.globalAlpha = 0.85;
-      ctx.strokeStyle = t.color; ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.arc(t.x, t.y, t.r, 0, 7); ctx.stroke();
-      ctx.globalAlpha = 0.5;
-      ctx.beginPath(); ctx.arc(t.x, t.y, t.r * f, 0, 7); ctx.stroke();
-    } else {
-      ctx.globalAlpha = 0.2 + 0.5 * f;
-      ctx.strokeStyle = t.color; ctx.lineWidth = Math.max(2, t.w * (0.3 + 0.7 * f));
-      ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(t.x2, t.y2); ctx.stroke();
-    }
-    ctx.restore();
   }
 
   // pickups
@@ -290,6 +270,72 @@ function drawZone(ctx: CanvasRenderingContext2D, g: Game, z: { x: number; y: num
   ctx.restore();
 }
 
+// Preserve critical attack cues even when darkness masks enemies and scenery.
+function renderDangerOverlay(ctx: CanvasRenderingContext2D, g: Game): void {
+  ctx.save();
+  worldTransform(ctx, g);
+  for (const t of g.teles) {
+    if (!t.alive) continue;
+    const f = Math.max(0, Math.min(1, t.t / Math.max(0.01, t.dur)));
+    ctx.save();
+    ctx.strokeStyle = t.color;
+    if (t.shape === "circle") {
+      if (!vis(g, t.x, t.y, t.r + 6)) { ctx.restore(); continue; }
+      ctx.fillStyle = t.color;
+      ctx.globalAlpha = 0.06 + 0.10 * f;
+      ctx.beginPath(); ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 0.95;
+      ctx.lineWidth = Math.max(2.5, 1.65 / g.zoom);
+      ctx.setLineDash([10, 5]);
+      ctx.stroke();
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 0.67;
+      ctx.beginPath(); ctx.arc(t.x, t.y, t.r * f, 0, Math.PI * 2); ctx.stroke();
+    } else {
+      ctx.globalAlpha = 0.22 + 0.33 * f;
+      ctx.lineWidth = Math.max(2, t.w * (0.32 + 0.68 * f));
+      ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(t.x2, t.y2); ctx.stroke();
+      ctx.globalAlpha = 0.98;
+      ctx.lineWidth = Math.max(2, 1.4 / g.zoom);
+      ctx.setLineDash([10, 5]);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  for (const z of g.zombies) {
+    if (!z.alive || z.spawnT > 0) continue;
+    if (z.boss ? z.atk && z.atkStage === 0 :
+      z.aiState === 1 && (z.kind === "leaper" || z.kind === "sniper" || z.kind === "screamer")) {
+      renderEnemyCue(ctx, g, z);
+    }
+  }
+  drawBossCircuit(ctx, g);
+  ctx.restore();
+}
+
+function renderEnemyCue(ctx: CanvasRenderingContext2D, g: Game, z: Zombie): void {
+  // attack telegraphs that belong to the zombie itself
+  ctx.save();
+  if (z.boss && z.atk && z.atkStage === 0) {
+    const k = 1 - z.atkT / Math.max(0.01, z.atkDur);
+    ctx.globalAlpha = 0.49 + 0.37 * k;
+    ctx.strokeStyle = z.boss.colors.glow;
+    ctx.setLineDash([12, 6]);
+    if (z.atk === "charge" || z.atk === "beam" || z.atk === "sweep" || z.atk === "volley") {
+      ctx.lineWidth = z.atk === "charge" ? 14 + 40 * k : z.atk === "volley" ? 3 : 4 + 22 * k;
+      ctx.beginPath(); ctx.moveTo(z.x, z.y - 14); ctx.lineTo(z.x + Math.cos(z.angle) * 1100, z.y - 14 + Math.sin(z.angle) * 1100); ctx.stroke();
+    } else if (z.atk === "blink") {
+      ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(z.tx, z.ty, 44 * (1.2 - k * 0.3), 0, 7); ctx.stroke();
+    }
+  }
+  if (z.kind === "leaper" && z.aiState === 1) { ctx.globalAlpha = 0.6; ctx.strokeStyle = "#ff4d4d"; ctx.lineWidth = 3; ctx.setLineDash([8, 6]); ctx.beginPath(); ctx.moveTo(z.x, z.y); ctx.lineTo(z.tx, z.ty); ctx.stroke(); }
+  if (z.kind === "sniper" && z.aiState === 1) { ctx.globalAlpha = reducedMotion(g.lowFx(), g.settings.shake) ? 0.85 : 0.71 + Math.sin(g.time * 8) * 0.11; ctx.strokeStyle = "#ff3d3d"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(z.x, z.y - 10); ctx.lineTo(g.px, g.py - 10); ctx.stroke(); }
+  if (z.kind === "screamer" && z.aiState === 1) { ctx.globalAlpha = 0.5; ctx.strokeStyle = "#ff7ad9"; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(z.x, z.y - 14, 30 + (1 - z.aiT / 0.7) * 40, 0, 7); ctx.stroke(); }
+  ctx.restore();
+
+}
+
 function drawZombie(ctx: CanvasRenderingContext2D, g: Game, z: Zombie): void {
   const def = z.def;
   const base = (def.radius / 17) * def.scale / (def.scale || 1);
@@ -304,24 +350,6 @@ function drawZombie(ctx: CanvasRenderingContext2D, g: Game, z: Zombie): void {
     ctx.setLineDash(z.phaseT > 0 ? [4, 5] : [16, 8]);
     ctx.beginPath(); ctx.arc(z.x, z.y, r, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
   }
-
-  // attack telegraphs that belong to the zombie itself
-  ctx.save();
-  if (z.boss && z.atk && z.atkStage === 0) {
-    const k = 1 - z.atkT / Math.max(0.01, z.atkDur);
-    ctx.globalAlpha = 0.2 + 0.5 * k;
-    ctx.strokeStyle = z.boss.colors.glow;
-    if (z.atk === "charge" || z.atk === "beam" || z.atk === "sweep" || z.atk === "volley") {
-      ctx.lineWidth = z.atk === "charge" ? 14 + 40 * k : z.atk === "volley" ? 3 : 4 + 22 * k;
-      ctx.beginPath(); ctx.moveTo(z.x, z.y - 14); ctx.lineTo(z.x + Math.cos(z.angle) * 1100, z.y - 14 + Math.sin(z.angle) * 1100); ctx.stroke();
-    } else if (z.atk === "blink") {
-      ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(z.tx, z.ty, 44 * (1.2 - k * 0.3), 0, 7); ctx.stroke();
-    }
-  }
-  if (z.kind === "leaper" && z.aiState === 1) { ctx.globalAlpha = 0.6; ctx.strokeStyle = "#ff4d4d"; ctx.lineWidth = 3; ctx.setLineDash([8, 6]); ctx.beginPath(); ctx.moveTo(z.x, z.y); ctx.lineTo(z.tx, z.ty); ctx.stroke(); }
-  if (z.kind === "sniper" && z.aiState === 1) { ctx.globalAlpha = reducedMotion(g.lowFx(), g.settings.shake) ? 0.6 : 0.48 + Math.sin(g.time * 8) * 0.11; ctx.strokeStyle = "#ff3d3d"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(z.x, z.y - 10); ctx.lineTo(g.px, g.py - 10); ctx.stroke(); }
-  if (z.kind === "screamer" && z.aiState === 1) { ctx.globalAlpha = 0.5; ctx.strokeStyle = "#ff7ad9"; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(z.x, z.y - 14, 30 + (1 - z.aiT / 0.7) * 40, 0, 7); ctx.stroke(); }
-  ctx.restore();
 
   ctx.save();
   ctx.translate(z.x, z.y);

@@ -3,7 +3,7 @@ import type { ZombieKind } from "./data";
 
 interface Tempo {
   wave: number; seed: number; started: number; adaptation: number;
-  lastResponse: number; beat: number; trailing: number;
+  lastResponse: number; beat: number; trailing: number; nextThreat: number;
 }
 const current = new WeakMap<Game, Tempo>();
 const FOLLOWERS: ZombieKind[] = ["runner", "crawler", "stalker", "leaper"];
@@ -14,7 +14,7 @@ function tempo(g: Game): Tempo {
   let t = current.get(g);
   if (!t || t.wave !== g.wave || t.seed !== g.runSeed || t.started > g.runTime) {
     const adaptation = g.campaignDirector;
-    t = { wave: g.wave, seed: g.runSeed, started: g.runTime, adaptation, lastResponse: -99, beat: 0, trailing: 0 };
+    t = { wave: g.wave, seed: g.runSeed, started: g.runTime, adaptation, lastResponse: -99, beat: 0, trailing: 0, nextThreat: 0 };
     current.set(g, t);
   }
   return t;
@@ -40,6 +40,17 @@ export function directorBudget(g: Game) {
     pack: breathing ? -1 : position === 4 && g.wave >= 32 ? 2 : 0,
     specialists: 1 + intensity * 0.45 + adapt,
   };
+}
+
+/** Avoid piling several long-range warnings onto the same instant.
+ * The nearest attackers still resolve normally; pending attackers retry after short delays. */
+export function allowRangedThreat(g: Game): boolean {
+  if (!hasLatePressure(g)) return true;
+  const t = tempo(g);
+  if (g.runTime < t.nextThreat) return false;
+  const ramp = Math.min(1, (g.wave - 18) / 82);
+  t.nextThreat = g.runTime + (g.difficultyId === "nightmare" ? 0.68 : g.difficultyId === "hard" ? 0.9 : 1.24) - ramp * 0.18;
+  return true;
 }
 
 export function threatWeight(g: Game, kind: ZombieKind): number {

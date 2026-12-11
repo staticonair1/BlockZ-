@@ -50,6 +50,7 @@ export class Game {
   campaignRole: Role = "guard";
   get campaignResume() { return this.campaign.sectors[this.campaign.last]?.resume; }
   private restoringWave = false;
+  private saveFailed = false;
   private campaignReplay = false;
   perimeterPressure = 0;
   private perimeterDirection = 0;
@@ -57,6 +58,7 @@ export class Game {
   combatRandom = Math.random;
   fxRandom = Math.random;
   campaignPath: CircuitPath | null = null;
+  circuitPractice = false;
   campaignContract: Contract | null = null;
   circuitHeat = 0;
   private circuitPurgeSpent = false;
@@ -242,6 +244,11 @@ export class Game {
     const p = this.profiles.current;
     if (!p) return;
     const d = this.profiles.readSave(p.id);
+    const warn = this.profiles.saveWarning;
+    this.saveFailed = false;
+    if (warn === "recovered") this.toast("سیو آسیب دیده بود؛ آخرین نسخهٔ سالم بازیابی شد.", "#ffbb62");
+    if (warn === "partial") this.toast("سیو ناقص است؛ فایل قبلی بازنویسی نمی‌شود.", "#ffbb62");
+    if (warn === "blocked") this.toast("ذخیره‌سازی در این دستگاه در دسترس نیست.", "#ffbb62");
     this.wallet.coins = d.coins; this.wallet.gems = d.gems;
     this.unlocked = new Set(d.unlocked);
     this.unlockedChars = new Set(d.unlockedChars);
@@ -261,6 +268,7 @@ export class Game {
     this.achClaimed = new Set(d.achClaimed);
     this.checkpoint = d.checkpoint;
     this.campaign = normalizeCampaign(d.campaign);
+    this.circuitPractice = false;
     this.campaignSector = null;
     this.campaignChoice = this.campaign.last;
     this.profileName = p.name; this.profileColor = p.color;
@@ -268,6 +276,7 @@ export class Game {
   }
 
   save(boundary = false): void {
+    if (this.circuitPractice) return;
     // Economy and achievements earned mid-wave commit with the wave clear, not a close/reopen.
     if (this.campaignSector && (this.state === "playing" || this.state === "paused" || this.prevState === "paused" && this.state === "settings") && !boundary) return;
     if (this.campaignSector && (this.state === "shop" || this.state === "perk" || this.state === "circuitBrief")) this.storeCampaign(this.state);
@@ -284,7 +293,9 @@ export class Game {
       runs: this.runs, playTime: this.playTime, missions: this.missions, daily: this.daily,
       achClaimed: [...this.achClaimed], checkpoint: this.checkpoint, campaign: this.campaign,
     };
-    this.profiles.writeSave(p.id, d);
+    const written = this.profiles.writeSave(p.id, d);
+    if (!written && !this.saveFailed) this.toast("ذخیره نشد؛ فضای دستگاه یا دسترسی ذخیره را بررسی کن.", "#ffbb62");
+    this.saveFailed = !written;
   }
 
   switchProfile(id: string): void {
@@ -724,6 +735,7 @@ export class Game {
   }
 
   private storeCampaign(phase: RunSave["phase"]): void {
+    if (this.circuitPractice) return;
     if (!this.campaignSector || !this.primary) return;
     const slot = this.campaign.sectors[this.campaignSector] ??= {best: 0};
     slot.resume = {
@@ -782,6 +794,33 @@ export class Game {
     }
     this.save(true);
     this.toast(`ادامهٔ ${sectorDef(id).name} · موج ${run.wave}`, "#7de3ff");
+  }
+
+  startCircuitPractice(id: Sector, wave: 21 | 100): void {
+    if (!isUnlocked(this.campaign, id) || !["campaign", "campaignWon"].includes(this.state)) return;
+    this.circuitPractice = true;
+    this.campaignSector = id; this.campaignChoice = id; this.campaignRole = "scout";
+    this.resetRunState();
+    this.circuitPractice = true;
+    const tier = wave === 100 ? 6 : 2;
+    this.upgrades = {dmg:tier+1,rate:tier,hp:tier,armor:Math.min(tier,4),multi:wave===100?2:1,ammo:tier,skill:2};
+    this.primary = this.makeSlot(WEAPONS.find(w=>w.id==="rifle") ?? WEAPONS[0], false);
+    this.maxHp += 25*tier; this.hp = this.maxHp;
+    this.campaignPath = "shelter"; this.campaignContract = "none";
+    this.setupMap(1,true);
+    this.camX=this.px-this.viewW/2; this.camY=this.py-this.viewH/2;
+    this.go("playing"); this.input.setMenuMode(false);
+    this.wave=wave-1; this.nextWave();
+    this.toast("حالت تمرین؛ سیو و پاداش اصلی دست‌نخورده می‌ماند.", "#7de3ff");
+  }
+
+  private finishCircuitPractice(message: string): void {
+    const id = this.campaignSector;
+    this.clearPools(); this.bossRef=null; this.bossAlive=false;
+    this.loadProfile();
+    if (id) this.campaignChoice=id;
+    this.go("campaign"); this.input.setMenuMode(true); this.audio.startMusic(0);
+    this.toast(message, "#7de3ff");
   }
 
   private beginRun(sector: Sector | null): void {
@@ -965,7 +1004,7 @@ export class Game {
       this.audio.sfx("wave");
       this.audio.startMusic(1);
     }
-    if (sector && !this.restoringWave) {
+    if (sector && !this.restoringWave && !this.circuitPractice) {
       this.storeCampaign("playing");
       const slot = this.campaign.sectors[sector]!;
       if (this.wave === 1 || (this.wave - 1) % CAMPAIGN_INTERVAL === 0) {
@@ -987,6 +1026,7 @@ export class Game {
     if (this.state !== "playing") return;
     const sector = this.campaignSector;
     if (sector && (this.zombiesLeft !== 0 || this.bossAlive || this.zombies.some(z => z.alive))) return;
+    if (this.circuitPractice) { this.finishCircuitPractice("موج تمرینی پاک شد؛ پیشرفت اصلی تغییر نکرد."); return; }
     const kgold = this.talentLevel("k_gold") > 0 ? 1.5 : 1;
     const contractReward = CONTRACTS.find(c => c.id === this.campaignContract)?.reward ?? 1;
     let bonus = Math.round((20 + this.wave * 14) * this.coinMul() * kgold * contractReward);
@@ -1227,6 +1267,7 @@ export class Game {
   }
 
   quitToMenu(): void {
+    if (this.circuitPractice) { this.finishCircuitPractice("از تمرین خارج شدی؛ سیو اصلی بدون تغییر است."); return; }
     this.clearPools();
     if (this.campaignSector && (this.state === "paused" || this.state === "playing")) this.loadProfile();
     else this.save();
@@ -1639,7 +1680,7 @@ export class Game {
     }
     if (marked) { this.markShots--; if (this.markShots === 0) this.addText(this.px, this.py - 40, "نشانه تمام شد", "#ff4d6d"); }
     if (d.special === "flame") {
-      for (let i = 0; i < 5; i++) this.spawnParticleV(m.x, m.y, Math.cos(this.aim + (this.combatRandom() - 0.5) * 0.7) * (140 + this.combatRandom() * 120), Math.sin(this.aim + (this.combatRandom() - 0.5) * 0.7) * (140 + this.combatRandom() * 120), i % 2 ? "#ff7a3d" : "#ffb36b", 3 + this.combatRandom() * 3, 0.28);
+      for (let i = 0; i < 5; i++) this.spawnParticleV(m.x, m.y, Math.cos(this.aim + (this.fxRandom() - 0.5) * 0.7) * (140 + this.fxRandom() * 120), Math.sin(this.aim + (this.fxRandom() - 0.5) * 0.7) * (140 + this.fxRandom() * 120), i % 2 ? "#ff7a3d" : "#ffb36b", 3 + this.fxRandom() * 3, 0.28);
     }
     this.afterShot(slot, d, m);
   }
@@ -2461,6 +2502,7 @@ export class Game {
   }
 
   private gameOver(): void {
+    if (this.circuitPractice) { this.finishCircuitPractice("تمرین تمام شد؛ برای تکرار همین‌جا شروع کن."); return; }
     if (this.campaignSector) {
       const id = this.campaignSector, sector = this.campaign.sectors[id];
       const latest = sector?.resume;
