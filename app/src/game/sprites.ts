@@ -169,6 +169,8 @@ export function drawHumanoid(ctx: CanvasRenderingContext2D, o: HumanoidOpts): vo
   const reloadFrac = o.reloadFrac ?? 0;
   const wid = o.weaponId ?? "pistol";
   const isShotgun = wid === "shotgun";
+  const isPulse = wid === "pulse_ram";
+  const isRapid = wid === "smg" || wid === "minigun";
   const isHeavy = wid === "minigun" || wid === "railgun" || wid === "laser" || wid === "plasma" || wid === "flame" || wid === "grenade";
   const wColor = o.weaponColor ?? c.accent;
   ctx.save();
@@ -185,12 +187,15 @@ export function drawHumanoid(ctx: CanvasRenderingContext2D, o: HumanoidOpts): vo
       block(ctx, 1, armL - 5, armW, 6, c.skin);
     }
   } else {
-    let kickX = -recoil * (isShotgun ? 5.2 : isHeavy ? 4 : 2.6);
-    let pitch = -recoil * (isShotgun ? 0.24 : 0.12);
+    let kickX = -recoil * (isShotgun ? 5.2 : isPulse ? 6.4 : wid === "railgun" || wid === "crossbow" ? 4.8 : isRapid ? 1.65 : isHeavy ? 4 : 2.6);
+    let pitch = -recoil * (isShotgun ? 0.24 : isPulse ? 0.16 : isRapid ? 0.06 : 0.12);
     if (o.reloading) {
       if (isShotgun) {
         pitch = -0.36;
         kickX = -2 + Math.sin(reloadFrac * Math.PI * 6) * 2.4;
+      } else if (wid === "crossbow") {
+        pitch = -0.18;
+        kickX = -1 - Math.sin(reloadFrac * Math.PI) * 3;
       } else {
         pitch = 0.54;
         kickX = -1.5;
@@ -201,7 +206,7 @@ export function drawHumanoid(ctx: CanvasRenderingContext2D, o: HumanoidOpts): vo
     // back support arm
     block(ctx, -8, -2, 7, 4.2, c.skinDark);
     // weapon arm
-    const armLen = isShotgun ? 13 : isHeavy ? 14 : 12;
+    const armLen = isShotgun ? 13 : isHeavy || isPulse ? 14 : 12;
     block(ctx, 0, -2.5, armLen, 4.8, c.skin);
     const gx = armLen - 3;
     if (isShotgun) {
@@ -210,15 +215,163 @@ export function drawHumanoid(ctx: CanvasRenderingContext2D, o: HumanoidOpts): vo
       const pumpOffset = o.reloading ? Math.sin(reloadFrac * Math.PI * 6) * 4.5 : -recoil * 2.2;
       block(ctx, gx + 4 + pumpOffset, -0.5, 7, 3.6, "#8e623d");
       ctx.fillStyle = "#141a22";
-      ctx.fillRect(gx + 10, -4.2, 8.5, 2.2); // upper barrel
-      ctx.fillRect(gx + 10, -1.7, 7.5, 1.8); // magazine tube
+      ctx.fillRect(gx + 10, -4.2, 8.5, 2.2);
+      ctx.fillRect(gx + 10, -1.7, 7.5, 1.8);
       ctx.fillStyle = wColor;
       ctx.fillRect(gx - 2, -3.5, 4, 2);
       if (o.reloading) {
-        // Ejecting spent red shell arc during pump reload
         ctx.fillStyle = "#ff4d5a";
         ctx.fillRect(gx + 1, -8 - Math.sin(reloadFrac * Math.PI * 3) * 4, 3.5, 2);
       }
+    } else if (isPulse) {
+      const fork = 4.1 + recoil * 1.9;
+      block(ctx, gx - 5, -5, 16, 8.5, "#30324a");
+      block(ctx, gx + 7, -fork - 3, 10, 4, "#59516e");
+      block(ctx, gx + 7, fork - 1, 10, 4, "#59516e");
+      block(ctx, gx + 13, -fork - 3, 4, 4, wColor);
+      block(ctx, gx + 13, fork - 1, 4, 4, wColor);
+      const cellOffset = o.reloading ? Math.sin(reloadFrac * Math.PI) * 9 : 0;
+      block(ctx, gx + 1, -3 + cellOffset, 6, 4, "#d788ff");
+    } else if (wid === "ricochet_saw") {
+      // Twin disc-rack launcher with visible glowing sawtooth disc in chute
+      block(ctx, gx - 5, -5.2, 14, 8, "#2e313d");
+      block(ctx, gx + 7, -4.8, 9, 2.6, "#464d5c");
+      block(ctx, gx + 7, 0.2, 9, 2.6, "#464d5c");
+      const discShift = o.reloading ? -Math.sin(reloadFrac * Math.PI) * 8 : 0;
+      ctx.fillStyle = wColor;
+      ctx.beginPath();
+      ctx.arc(gx + 14, -1.2 + discShift * 0.4, 4.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#fff1c7";
+      ctx.fillRect(gx + 12.5, -2.5 + discShift * 0.4, 3, 2.5);
+    } else if (wid === "grav_orb") {
+      // Gyroscope gravity cannon with floating purple singularity core
+      block(ctx, gx - 5, -4.6, 12, 7.2, "#241b3a");
+      ctx.strokeStyle = "#c084ff";
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(gx + 12, -1, 6.2, -1.3, 1.3);
+      ctx.stroke();
+      const coreR = o.reloading ? 2.2 + reloadFrac * 2.2 : 3.4 + recoil * 1.4;
+      ctx.fillStyle = wColor;
+      ctx.beginPath();
+      ctx.arc(gx + 12, -1, coreR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#f2e4ff";
+      ctx.fillRect(gx + 11, -2, 2, 2);
+    } else if (wid === "crossbow") {
+      // Transverse bow limbs + bolt track + pullback string animation
+      block(ctx, gx - 5, -3, 19, 4.2, "#324438");
+      ctx.fillStyle = "#5e8c6a";
+      ctx.fillRect(gx + 9, -11, 3.2, 20);
+      const drawBack = o.reloading ? Math.sin(reloadFrac * Math.PI) * 6 : 0;
+      ctx.strokeStyle = "#cdebd6";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(gx + 10, -10.5);
+      ctx.lineTo(gx + 4 - drawBack, -1);
+      ctx.lineTo(gx + 10, 8.5);
+      ctx.stroke();
+      ctx.fillStyle = wColor;
+      ctx.fillRect(gx + 6 - drawBack, -2, 11, 2);
+    } else if (wid === "railgun") {
+      // Extended slotted magnetic rail barrel + glowing top core slide
+      block(ctx, gx - 5, -4.6, 15, 6.4, "#242238");
+      ctx.fillStyle = "#161826";
+      ctx.fillRect(gx + 9, -4.6, 15, 2.2);
+      ctx.fillRect(gx + 9, -0.4, 15, 2.2);
+      const cellSlide = o.reloading ? Math.sin(reloadFrac * Math.PI) * 7 : 0;
+      ctx.fillStyle = wColor;
+      ctx.fillRect(gx + 2, -2.5 - cellSlide * 0.5, 19, 2.2);
+    } else if (wid === "minigun") {
+      // Three-barrel rotary cluster + hanging lower ammo drum box
+      block(ctx, gx - 5, -5.5, 13, 8.2, "#242b34");
+      const spin = ((o.walkPhase * 4 + recoil * 5) % 2) > 1 ? 0.8 : 0;
+      ctx.fillStyle = "#141920";
+      ctx.fillRect(gx + 8, -5.2 + spin, 12, 2);
+      ctx.fillRect(gx + 8, -2.2, 13, 2);
+      ctx.fillRect(gx + 8, 0.8 - spin, 12, 2);
+      const drumDrop = o.reloading ? Math.sin(reloadFrac * Math.PI) * 9 : 0;
+      block(ctx, gx - 1, 2 + drumDrop, 8, 6.5, "#6b5426");
+      ctx.fillStyle = wColor;
+      ctx.fillRect(gx, 3 + drumDrop, 6, 1.8);
+    } else if (wid === "flame") {
+      // Pressurized fuel canister + twin brass pilot nozzles
+      block(ctx, gx - 5, -4.5, 14, 6.4, "#3b2822");
+      const tankDrop = o.reloading ? Math.sin(reloadFrac * Math.PI) * 8 : 0;
+      block(ctx, gx + 1, 1.8 + tankDrop, 8, 5, wColor);
+      ctx.fillStyle = "#1e1614";
+      ctx.fillRect(gx + 9, -3.8, 9, 4.4);
+      ctx.fillStyle = "#ffb36b";
+      ctx.fillRect(gx + 16, -2.8, 3, 2.4);
+    } else if (wid === "grenade") {
+      // Heavy rotary drum grenade launcher
+      block(ctx, gx - 5, -4.5, 12, 6, "#2c3430");
+      const drumSpin = o.reloading ? Math.sin(reloadFrac * Math.PI * 3) * 1.6 : 0;
+      block(ctx, gx + 2, -6 + drumSpin, 8, 9.5, "#424f49");
+      ctx.fillStyle = wColor;
+      ctx.fillRect(gx + 4, -3 + drumSpin, 4, 3);
+      ctx.fillStyle = "#161d1a";
+      ctx.fillRect(gx + 10, -4, 7, 5);
+    } else if (wid === "tesla") {
+      // Exposed copper induction coils + forward spark rod
+      block(ctx, gx - 5, -4.5, 12, 6.4, "#1e2e3d");
+      ctx.fillStyle = wColor;
+      ctx.fillRect(gx + 7, -2.2, 13, 2.4);
+      ctx.fillStyle = "#ffb02e";
+      ctx.fillRect(gx + 9, -4.5, 2.2, 6.8);
+      ctx.fillRect(gx + 14, -4.5, 2.2, 6.8);
+      if (o.reloading) {
+        ctx.fillStyle = "#d0f4ff";
+        ctx.fillRect(gx + 18, -3 - Math.sin(reloadFrac * Math.PI) * 3, 3, 4);
+      }
+    } else if (wid === "laser") {
+      // Prism emitter cannon with glowing magenta core
+      block(ctx, gx - 5, -4.8, 16, 7.2, "#241d2e");
+      ctx.fillStyle = wColor;
+      ctx.fillRect(gx + 1, -3.5, 12, 3.6);
+      ctx.fillStyle = "#ffb3d4";
+      ctx.fillRect(gx + 11, -3.2, 7, 3);
+      if (o.reloading) {
+        const dropY = Math.sin(reloadFrac * Math.PI) * 8;
+        ctx.fillStyle = wColor;
+        ctx.fillRect(gx, 2 + dropY, 5, 5);
+      }
+    } else if (wid === "plasma") {
+      // Heavy nova reactor chamber + vented glow core
+      block(ctx, gx - 5, -5.2, 15, 8, "#292330");
+      ctx.fillStyle = wColor;
+      ctx.beginPath();
+      ctx.arc(gx + 7, -1.2, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#17141c";
+      ctx.fillRect(gx + 10, -4.2, 8, 6);
+      if (o.reloading) {
+        const vent = Math.sin(reloadFrac * Math.PI) * 4;
+        ctx.fillStyle = "#ffe2a8";
+        ctx.fillRect(gx + 3, -7 - vent, 7, 2);
+      }
+    } else if (wid === "crescent") {
+      // Curved twin-horn blade projector
+      block(ctx, gx - 5, -4.4, 13, 6.2, "#2b243d");
+      ctx.strokeStyle = wColor;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(gx + 9, -1.2, 6.5, -1.15, 1.15);
+      ctx.stroke();
+    } else if (wid === "frost") {
+      // Cryo diffuser nozzle + frosted blue canister
+      block(ctx, gx - 5, -4.6, 13, 6.6, "#1f3240");
+      const cryoShift = o.reloading ? Math.sin(reloadFrac * Math.PI) * 8 : 0;
+      block(ctx, gx + 1, 1.5 + cryoShift, 6, 4.5, wColor);
+      ctx.fillStyle = "#b7fbff";
+      ctx.fillRect(gx + 8, -4.8, 7, 6.6);
+    } else if (wid === "smg") {
+      block(ctx, gx - 6, -4.8, 14, 6, "#253546");
+      block(ctx, gx - 1, 0.3 + (o.reloading ? Math.sin(reloadFrac * Math.PI) * 8 : 0), 4, 6, "#46647a");
+      block(ctx, gx + 6, -3.4, 8, 3.2, "#162632");
+      ctx.fillStyle = wColor;
+      ctx.fillRect(gx - 3, -3.8, 7, 1.8);
     } else if (isHeavy) {
       block(ctx, gx - 6, -5, 16, 7.2, "#232c38");
       ctx.fillStyle = wColor;
@@ -453,6 +606,7 @@ export function drawBeamFx(ctx: CanvasRenderingContext2D, x1: number, y1: number
 export type EclipsePose = "idle" | "twitch" | "coil" | "strike" | "recovery" | "phase";
 
 export interface EclipseBossOpts {
+  id?: string;
   kind: "burst" | "charge" | "venom" | "beam" | "necro";
   palette: { skin: string; skinDark: string; cloth: string; eye: string; glow: string };
   pose: EclipsePose;
@@ -502,6 +656,89 @@ export function drawEclipseBoss(ctx: CanvasRenderingContext2D, o: EclipseBossOpt
   ctx.rotate(strike ? side * 0.18 : cue ? -side * 0.095 : 0);
   ctx.scale(o.scale, o.scale * (1 - 0.14 * coil - (rest ? 0.06 : 0)));
   ctx.translate(strike ? side * 8 : cue ? -side * 3 : 0, rest ? 2 : sine * 1.1 + (strike ? -1 : 0));
+  // Silhouettes communicate behavior independently of palette: a wide ram,
+  // crawling venom queen, walking cannon, transforming reactor, floating warden.
+  const rage = o.enraged ? 1 : 0;
+  if (o.id === "city_final") {
+    // Siege guardian: crawler treads, a folding blast shield and a crown of sirens.
+    for (const dir of [-1, 1]) {
+      const ext = strike ? 8 : cue ? -4 : 0;
+      poly(ctx, "#121418", dir * 16, -24, dir * (44 + ext), -20,
+        dir * (46 + ext), 2, dir * 30, 8, dir * 15, 2);
+      poly(ctx, shell, dir * 27, -42, dir * (45 + ext), -33, dir * (42 + ext), -15, dir * 23, -18);
+      for (let i = 0; i < 4; i++) block(ctx, dir * (18 + i * 6) - 2, -6, 4, 8, "#343244");
+      block(ctx, dir * 17 - 2, -61, 4, 14 + 5 * rage, shell);
+      coreLight(ctx, dir * 17, -63 - 5 * rage, 2.5, edge);
+    }
+  } else if (o.id === "foundry_final") {
+    // A tall crucible with mobile exhaust vanes; they visibly spread on attack.
+    const stretch = strike ? 10 : cue ? 6 : 1;
+    for (const dir of [-1, 1]) {
+      poly(ctx, "#401829", dir * 15, -33, dir * (42 + stretch), -72, dir * (50 + stretch), -68,
+        dir * (42 + stretch), -41, dir * 28, -15, dir * 22, -9);
+      poly(ctx, "#ef8044", dir * 24, -45, dir * (44 + stretch), -68,
+        dir * (39 + stretch), -48, dir * 28, -33);
+      for (let i = 0; i < 3; i++) block(ctx, dir * (9 + i * 4) - 1, -70 - i * 4, 3, 10, "#cc603e");
+    }
+    coreLight(ctx, 0, -65, 5 + coil * 4 + rage, "#ffe098");
+  } else if (o.id === "lab_final") {
+    // Asymmetric floating hive, orb satellites and a three-prong crown.
+    for (let i = 0; i < 4; i++) {
+      const theta = o.phase * (o.enraged ? 2 : 1.15) + i * Math.PI / 2;
+      const x = Math.cos(theta) * 40, y = -31 + Math.sin(theta) * 21;
+      poly(ctx, "#3b1557", x, y - 10, x + 7, y, x + 3, y + 10, x - 6, y + 5, x - 7, y - 4);
+      if (o.shielded || cue) coreLight(ctx, x, y, 3.2, "#c8fe97");
+    }
+    poly(ctx, "#a987cb", -8, -54, -13, -68, -7, -65, 0, -78, 4, -67, 13, -73, 8, -55);
+  }
+  if (o.kind === "charge") {
+    const ram = strike ? 7 : cue ? -3 : 0;
+    for (const dir of [-1, 1]) {
+      poly(ctx, dark, dir * 16, -43, dir * (36 + ram), -39, dir * (41 + ram), -24,
+        dir * (37 + ram), -10, dir * 21, -12);
+      poly(ctx, shell, dir * 20, -40, dir * (35 + ram), -37, dir * (38 + ram), -26, dir * 23, -29);
+      poly(ctx, "#d4a36f", dir * 29, -26, dir * (36 + ram), -24, dir * (42 + ram), -18, dir * 31, -19);
+    }
+  } else if (o.kind === "venom") {
+    const gait = strike || cue ? 3 : sine * 2.7;
+    for (const dir of [-1, 1]) {
+      for (let i = 0; i < 3; i++) {
+        const ext = (i === 1 ? 36 : 30) + (strike ? 5 : 0);
+        const footY = (-4 + i * 7) + gait * (i % 2 ? -1 : 1);
+        poly(ctx, dark, dir * 11, -32 + i * 7, dir * ext, -25 + i * 9,
+          dir * (ext + 5), footY, dir * (ext - 1), footY - 5, dir * 19, -19 + i * 3);
+        poly(ctx, shadowTone, dir * 13, -30 + i * 7, dir * (ext - 2), -24 + i * 9,
+          dir * ext, -20 + i * 9, dir * 15, -25 + i * 7);
+      }
+    }
+  } else if (o.kind === "beam") {
+    const lift = cue ? 7 : strike ? 9 : 0;
+    for (const dir of [-1, 1]) {
+      poly(ctx, dark, dir * 15, -49, dir * 19, -52 - lift, dir * 21, -72 - lift,
+        dir * 30, -72 - lift, dir * 29, -37, dir * 16, -37);
+      poly(ctx, shell, dir * 22, -69 - lift, dir * 28, -69 - lift, dir * 26, -48, dir * 22, -48);
+      block(ctx, dir * 25 - 1, -70 - lift, 2, 13 + lift * 0.6, accent);
+    }
+  } else if (o.kind === "necro") {
+    const float = Math.sin(o.phase * 3.6) * 2;
+    ctx.translate(0, -6 + float);
+    ctx.strokeStyle = rest ? "#bfdbf6" : accent;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.ellipse(0, -67, 16 + rage * 4, 5, 0, Math.PI * 0.12, Math.PI * 1.88); ctx.stroke();
+    for (const dir of [-1, 1]) {
+      const sway = Math.sin(o.phase * 2.8 + dir) * 4;
+      poly(ctx, dark, dir * 8, -23, dir * 19, -20, dir * (27 + sway), -8,
+        dir * (20 + sway), 8, dir * 17, -4, dir * 11, -9);
+    }
+  } else {
+    for (const dir of [-1, 1]) {
+      const flare = strike ? 9 : rage * 5;
+      poly(ctx, dark, dir * 16, -41, dir * (37 + flare), -47,
+        dir * (33 + flare), -34, dir * 24, -23, dir * 19, -31);
+      poly(ctx, shadowTone, dir * 22, -42, dir * (34 + flare), -44, dir * (30 + flare), -36, dir * 20, -32);
+      if (cue || rage) poly(ctx, edge, dir * (30 + flare), -43, dir * (37 + flare), -47, dir * (33 + flare), -39);
+    }
+  }
   switch (o.kind) {
     case "burst": { // شبح شبکه (Grid Specter): transformer pylons, severed cables, feint vs locked core states
       const feintJitter = o.pose === "twitch" ? Math.sin(o.poseTime * 48) * 3.5 : 0;
@@ -722,6 +959,82 @@ export function survivalPanorama(ctx: CanvasRenderingContext2D, x: number, y: nu
     panoramaCache.set(style,art)
   }
   ctx.drawImage(art,x,y,w,h)
+}
+
+/** Campaign-only monsters. Strong silhouettes keep each threat identifiable without relying on color. */
+export function drawCampaignInfected(ctx: CanvasRenderingContext2D, kind: string, scale: number, aim: number,
+  phase: number, mode: number, ritual: number, hurt: number): boolean {
+  const limp = Math.sin(phase * 1.8);
+  const flash = hurt > 0;
+  if (kind !== "screecher" && kind !== "brood" && kind !== "mirage" &&
+      kind !== "glacier" && kind !== "bloom" && kind !== "hunter") return false;
+  ctx.save();
+  ctx.scale(scale * (Math.cos(aim) < 0 ? -1 : 1), scale);
+  ctx.translate(0, limp * 1.25);
+  const dark = "#171522";
+  switch (kind) {
+    case "screecher": { // Bent stance and an expanding jaw warn of ranged denial.
+      const jaw = ritual > 0 ? 8 : 2;
+      poly(ctx, dark, -14, -3, -11, -21, -2, -32, 9, -34, 20, -29, 11, -16, 5, -12, 9, 0, 3, 1, -3, -9, -7, 0);
+      poly(ctx, flash ? "#ffeece" : "#b56e49", -9, -20, 0, -30, 11, -27, 16, -26 + jaw, 2, -16, -6, -8);
+      poly(ctx, "#2a2029", 4, -25, 16, -27 + jaw, 15, -21 + jaw, 4, -20);
+      coreLight(ctx, 10, -28, 1.8, "#ffe78d");
+      break;
+    }
+    case "brood": { // Humanoid shell carrying three articulated incubation sacs.
+      poly(ctx, dark, -24, -10, -18, -28, -7, -34, 6, -33, 17, -26, 18, -7, 10, 0, 3, -5, -10, 1);
+      const hue = flash ? "#fff0db" : "#995c62";
+      for (let i = 0; i < 3; i++) {
+        const x = -17 + i * 10, y = -25 - (i === 1 ? 4 : 0);
+        poly(ctx, hue, x - 4, y - 3, x + 4, y - 6, x + 8, y + 1, x + 4, y + 8, x - 2, y + 6);
+        if (ritual > 0.1) coreLight(ctx, x + 2, y, 2.2, "#fcb1d5");
+      }
+      poly(ctx, "#c29172", 3, -20, 12, -24, 21, -16, 14, -12, 5, -14);
+      block(ctx, 15, -19, 3, 2, "#fff2e1");
+      break;
+    }
+    case "mirage": { // Ghost-like broken silhouette, purposely no solid legs.
+      ctx.globalAlpha *= 0.29;
+      poly(ctx, "#76b7e5", -28, -3, -20, -14, -23, -26, -11, -34, -9, -19, -6, -14, -9, -2);
+      ctx.globalAlpha /= 0.29;
+      poly(ctx, flash ? "#f5fcff" : "#627ac3", -13, -3, -9, -18, -11, -32, -2, -42, 9, -39,
+        12, -32, 9, -25, 18, -19, 15, -10, 7, -5, 0, -9, -8, 3);
+      poly(ctx, "#232d55", -8, -31, -1, -39, 8, -35, 7, -26, -1, -22);
+      coreLight(ctx, 4, -32, 2, "#acfdff");
+      break;
+    }
+    case "glacier": { // A forward wedge, unlike the flat standard shield.
+      poly(ctx, dark, -17, -2, -14, -24, -10, -35, 0, -43, 7, -35, 11, -20, 7, -5, 0, 0);
+      poly(ctx, flash ? "#f3fcff" : "#536c88", -10, -19, -7, -34, 1, -36, 8, -22, 6, -10, -9, -9);
+      poly(ctx, "#7fdae3", 5, -27, 13, -39, 24, -29, 28, -14, 17, -6, 10, -13);
+      poly(ctx, "#275971", 14, -13, 19, -31, 24, -29, 26, -15, 19, -9);
+      block(ctx, 2, -29, 5, 2, "#f2fcff");
+      break;
+    }
+    case "bloom": { // Flowering pressure-pod outline; quick flare during fuse.
+      const flare = flash ? 7 : limp * 2;
+      poly(ctx, dark, -19, -6, -16, -19, -7, -32, 7, -32, 18, -23, 21, -10, 14, -3, 8, -6, 0, 2, -7, -5);
+      for (let i = 0; i < 5; i++) {
+        const a = i * Math.PI * 2 / 5 + 0.45;
+        const x = Math.cos(a) * (12 + flare), y = -20 + Math.sin(a) * (11 + flare * 0.7);
+        poly(ctx, flash ? "#ffae91" : "#b36acc", x, y - 5, x + 4, y, x + 1, y + 5, x - 4, y + 3);
+      }
+      coreLight(ctx, 3, -21, flash ? 6 : 3.4, flash ? "#ff987b" : "#dae987");
+      break;
+    }
+    case "hunter": { // Kneels to wind up, then extends a double sickle.
+      ctx.scale(mode === 2 ? 1.23 : 1, mode === 1 ? 0.84 : 1);
+      poly(ctx, dark, -18, -3, -11, -26, 0, -37, 10, -36, 16, -30, 12, -17, 7, -6, 9, 2, 1, -2, -4, -15, -10, 0);
+      poly(ctx, flash ? "#ffada8" : "#904967", -12, -12, -7, -28, 1, -34, 11, -31, 8, -20, 4, -12);
+      const extension = mode === 2 ? 8 : 0;
+      poly(ctx, "#f16a7b", 7, -20, 19 + extension, -23, 28 + extension, -17, 23 + extension, -16, 15, -17, 8, -11);
+      poly(ctx, "#bd4f69", 9, -13, 20 + extension, -12, 23 + extension, -6, 19, -7, 9, -9);
+      coreLight(ctx, 8, -29, 2.1, mode === 1 ? "#ffdb62" : "#ffa46b");
+      break;
+    }
+  }
+  ctx.restore();
+  return true;
 }
 
 export function drawSurvivalInfected(ctx: CanvasRenderingContext2D, kind: 'carrier' | 'lurker' | 'spitter' | 'stalker' | 'shielder', scale: number, aim: number,

@@ -1,3 +1,5 @@
+import { CAMPAIGN_MAPS, CAMPAIGN_WAVES } from "./campaign";
+import { ORBITAL_KILLS, ORBITAL_MIN_WAVE } from "./escalation";
 /**
  * render.ts — all canvas drawing for BlockZ II: world, entities, HUD and every screen.
  * Industrial Eclipse: warm emergency signal, rough violet steel, local combat tells.
@@ -9,7 +11,7 @@ import {
   upgradeCost, isBossWave, bossForWave, xpNeed,
 } from "./data";
 import {
-  survivalPanorama, drawSurvivalInfected, drawHumanoid, drawEclipseBoss, type EclipsePose, drawMuzzle, drawCoin, drawGem, drawMedkit, drawCrate, drawBullet,
+  survivalPanorama, drawSurvivalInfected, drawCampaignInfected, drawHumanoid, drawEclipseBoss, type EclipsePose, drawMuzzle, drawCoin, drawGem, drawMedkit, drawCrate, drawBullet,
   drawXpOrb, drawNuke, drawVacuum, drawDoubler, drawGrenade, drawBeamFx, shadow, block,
 } from "./sprites";
 import { DS, drawUiIcon, type UiIconKind } from "./uiTokens";
@@ -208,6 +210,19 @@ export function render(ctx: CanvasRenderingContext2D, g: Game, dt: number): void
     viewState(g); renderSurvivalTitle(ctx, g, btns, W, H); return;
   }
 
+  if (g.state === "select" || g.state === "confirmRestart") {
+    const field = g.input.profileField;
+    if (field && !field.hidden) { field.blur(); field.hidden = true; }
+    viewState(g);
+    renderCampaignSelect(ctx, g, btns, W, H);
+    return;
+  }
+
+  if (g.state === "gameover" && g.campaignWon) {
+    renderCampaignVictory(ctx, g, btns, W, H);
+    return;
+  }
+
   let sx = 0, sy = 0;
   if (g.shakeT > 0 && !g.reduceMotion) {
     sx = (Math.random() - 0.5) * g.shakeMag;
@@ -250,7 +265,6 @@ export function render(ctx: CanvasRenderingContext2D, g: Game, dt: number): void
   else switch (g.state) {
     case "profile": renderProfile(ctx, g, btns, W, H); break;
     case "profileNew": renderProfileNew(ctx, g, btns, W, H); break;
-    case "select": renderSelect(ctx, g, btns, W, H); break;
     case "arsenal": renderArsenal(ctx, g, btns, W, H); break;
     case "talents": renderTalents(ctx, g, btns, W, H); break;
     case "settings": renderSettings(ctx, g, btns, W, H); break;
@@ -293,9 +307,27 @@ function floorTile(ctx: CanvasRenderingContext2D): CanvasPattern | undefined {
     t.fillStyle = "#080c12"; t.fillRect(x, y, 4, 4);
     t.fillStyle = "#324256"; t.fillRect(x, y, 2, 1);
   }
-  const p = ctx.createPattern(tile, "repeat");
+const p = ctx.createPattern(tile, "repeat");
   if (p) floorTiles.set(ctx, p);
   return p || undefined;
+}
+
+const lightDiscCache = new Map<string, HTMLCanvasElement>();
+function getLightDisc(key: "amber" | "cyan"): HTMLCanvasElement | undefined {
+  const cached = lightDiscCache.get(key);
+  if (cached) return cached;
+  if (typeof document === "undefined") return undefined;
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  if (!g) return undefined;
+  const grad = g.createRadialGradient(64, 64, 4, 64, 64, 64);
+  grad.addColorStop(0, key === "amber" ? "rgba(255,159,67,0.34)" : "rgba(46,230,214,0.34)");
+  grad.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  lightDiscCache.set(key, c);
+  return c;
 }
 
 function renderWorld(ctx: CanvasRenderingContext2D, g: Game): void {
@@ -418,12 +450,90 @@ function renderWorld(ctx: CanvasRenderingContext2D, g: Game): void {
     }
     const fx = o.x + o.w * 0.5, fy = o.y + o.h;
     const rad = 82 + pwr * 44;
-    const light = ctx.createRadialGradient(fx, fy, 4, fx, fy, rad);
-    const lAlpha = (0.09 + pwr * 0.16).toFixed(2);
-    light.addColorStop(0, amberLamp ? `rgba(255,159,67,${lAlpha})` : `rgba(46,230,214,${lAlpha})`);
-    light.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = light; ctx.fillRect(fx - rad, fy, rad * 2, rad);
+    const disc = getLightDisc(amberLamp ? "amber" : "cyan");
+    if (disc) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, (0.09 + pwr * 0.16) / 0.34);
+      ctx.drawImage(disc, fx - rad, fy - rad * 0.25, rad * 2, rad * 1.4);
+      ctx.restore();
+    }
   }
+
+  // Foundry Blast Gates & Steam/Slag Vents + Lab Quarantine Fields
+  for (const gt of g.foundryGates) {
+    if (gt.x + gt.w < x - 40 || gt.x > x + vw + 40 || gt.y + gt.h < y - 40 || gt.y > y + vh + 40) continue;
+    ctx.save();
+    if (gt.state === "open") {
+      ctx.fillStyle = "rgba(42,22,20,0.45)";
+      ctx.fillRect(gt.x, gt.y, gt.w, gt.h);
+      ctx.strokeStyle = "rgba(255,159,67,0.28)";
+      ctx.setLineDash([8, 8]);
+      ctx.lineWidth = 2;
+      ctx.strokeRect(gt.x + 2, gt.y + 2, gt.w - 4, gt.h - 4);
+      ctx.setLineDash([]);
+    } else if (gt.state === "warning") {
+      const pulse = 0.28 + Math.abs(Math.sin(g.time * 12)) * 0.36;
+      ctx.fillStyle = `rgba(255,95,55,${pulse})`;
+      ctx.fillRect(gt.x, gt.y, gt.w, gt.h);
+      ctx.strokeStyle = AMBER;
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(gt.x + 1, gt.y + 1, gt.w - 2, gt.h - 2);
+      const frac = Math.max(0, Math.min(1, (gt.timer - gt.warnAt) / Math.max(0.1, gt.closeAt - gt.warnAt)));
+      bar(ctx, gt.x + 16, gt.y + gt.h / 2 - 4, gt.w - 32, 8, frac, ALERT, "#1d1212");
+      txt(ctx, "بسته‌شدن دروازه", gt.x + gt.w / 2, gt.y - 11, 10, AMBER, "center", 800);
+    } else {
+      ctx.fillStyle = "rgba(4,6,11,0.72)";
+      ctx.fillRect(gt.x + 5, gt.y + 7, gt.w + 2, gt.h + 4);
+      block(ctx, gt.x, gt.y, gt.w, gt.h, "#5b2a22");
+      ctx.strokeStyle = ALERT;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(gt.x + 2, gt.y + 2, gt.w - 4, gt.h - 4);
+      ctx.fillStyle = "#ff9f43";
+      for (let sx = gt.x + 14; sx < gt.x + gt.w - 18; sx += 28) {
+        ctx.fillRect(sx, gt.y + 8, 12, gt.h - 16);
+      }
+    }
+    ctx.restore();
+  }
+
+  for (const vt of g.foundryVents) {
+    if (vt.x + vt.r < x - 20 || vt.x - vt.r > x + vw + 20 || vt.y + vt.r < y - 20 || vt.y - vt.r > y + vh + 20) continue;
+    ctx.save();
+    ctx.fillStyle = "rgba(35,18,16,0.7)";
+    ctx.beginPath(); ctx.arc(vt.x, vt.y, vt.r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = vt.state === "active" ? ALERT : vt.state === "warning" ? AMBER : "rgba(255,159,67,0.28)";
+    ctx.lineWidth = vt.state === "idle" ? 1.5 : 3;
+    ctx.stroke();
+    if (vt.state === "warning") {
+      const frac = Math.max(0, Math.min(1, (vt.timer - vt.warnAt) / Math.max(0.1, vt.activeAt - vt.warnAt)));
+      ctx.fillStyle = "rgba(255,140,99,0.22)";
+      ctx.beginPath(); ctx.arc(vt.x, vt.y, vt.r * frac, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  for (const q of g.labQuarantines) {
+    if (q.x + q.r < x - 20 || q.x - q.r > x + vw + 20 || q.y + q.r < y - 20 || q.y - q.r > y + vh + 20) continue;
+    ctx.save();
+    const col = q.state === "active" ? ALERT : q.state === "warning" ? "#c084ff" : "rgba(46,230,214,0.32)";
+    ctx.strokeStyle = col;
+    ctx.lineWidth = q.state === "safe" ? 1.5 : 2.5;
+    if (q.state === "safe") ctx.setLineDash([8, 8]);
+    ctx.beginPath(); ctx.arc(q.x, q.y, q.r, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+    if (q.state === "warning") {
+      const frac = Math.max(0, Math.min(1, (q.timer - q.warnAt) / Math.max(0.1, q.activeAt - q.warnAt)));
+      ctx.fillStyle = "rgba(180,107,255,0.14)";
+      ctx.beginPath(); ctx.arc(q.x, q.y, q.r * frac, 0, Math.PI * 2); ctx.fill();
+      txt(ctx, "قرنطینه فعال می‌شود", q.x, q.y - q.r - 12, 10, "#d8b4fe", "center", 800);
+    } else if (q.state === "active") {
+      ctx.fillStyle = "rgba(255,59,78,0.18)";
+      ctx.beginPath(); ctx.arc(q.x, q.y, q.r, 0, Math.PI * 2); ctx.fill();
+      txt(ctx, "میدان قرنطینه", q.x, q.y - q.r - 12, 10, ALERT, "center", 800);
+    }
+    ctx.restore();
+  }
+
   ctx.strokeStyle = "#2b3748"; ctx.lineWidth = 8; ctx.strokeRect(4, 4, w - 8, h - 8);
   ctx.strokeStyle = pwr > 0.45 ? (riskyTheme ? "rgba(255,159,67,0.55)" : "rgba(46,230,214,0.55)") : "#48607c";
   ctx.lineWidth = 1.5; ctx.strokeRect(10, 10, w - 20, h - 20);
@@ -753,6 +863,45 @@ function renderEntities(ctx: CanvasRenderingContext2D, g: Game): void {
       ctx.stroke();
       ctx.restore();
     }
+    if (z.kind === "screecher" && z.mode === 2 && !z.boss) {
+      const pulse = 1 + Math.sin(g.time * 18) * 0.12;
+      const frac = Math.max(0, Math.min(1, 1 - z.bs / 1.85));
+      ctx.save();
+      ctx.strokeStyle = "#e14dff";
+      ctx.lineWidth = 2.4;
+      ctx.globalAlpha = 0.82;
+      ctx.beginPath();
+      ctx.arc(z.x, z.y - 14, (z.def.radius + 14) * pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = "#ffda79";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(z.x, z.y - 14, z.def.radius + 20, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (z.boss?.id === "city_final" && (z.bossPose === "coil" || z.bossPose === "strike" || z.bossEnraged)) {
+      ctx.save();
+      ctx.strokeStyle = CYAN;
+      ctx.lineWidth = 4;
+      ctx.globalAlpha = 0.72;
+      ctx.beginPath();
+      ctx.arc(z.x, z.y - 14, z.def.radius + 13, z.angle - 1.05, z.angle + 1.05);
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (z.anchorOwner && z.anchorOwner.alive) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(184,236,252,0.55)";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.moveTo(z.x, z.y - 16);
+      ctx.lineTo(z.anchorOwner.x, z.anchorOwner.y - 24);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
 
     ctx.save();
     ctx.translate(z.x, z.y);
@@ -762,9 +911,11 @@ function renderEntities(ctx: CanvasRenderingContext2D, g: Game): void {
     }
     const aimA = Math.atan2(g.py - z.y, g.px - z.x);
     if (z.boss) {
-      drawEclipseBoss(ctx, { kind: z.boss.attack, palette: z.boss.colors, pose: z.bossPose as EclipsePose,
+      drawEclipseBoss(ctx, { id: z.boss.id, kind: z.boss.attack, palette: z.boss.colors, pose: z.bossPose as EclipsePose,
         poseTime: z.poseT, phase: g.time + z.phase * 0.18, aim: z.bossPose && z.bossPose !== "idle" ? z.angle : aimA,
         scale: Math.max(0.9, scale * 0.70), hurt: z.flash, shielded: z.shieldUp, enraged: z.bossEnraged });
+    } else if (drawCampaignInfected(ctx, z.kind, scale, aimA, z.phase, z.mode, z.ritualPulse, z.flash)) {
+      // Campaign painter handled this archetype.
     } else if (z.kind === "lurker" || z.kind === "carrier" || z.kind === "spitter" || z.kind === "stalker" || z.kind === "shielder") {
       drawSurvivalInfected(ctx, z.kind, scale, z.kind === "shielder" ? z.facing : aimA, z.phase, z.mode, z.ritualPulse, z.flash);
     } else drawHumanoid(ctx, {
@@ -820,6 +971,33 @@ function renderEntities(ctx: CanvasRenderingContext2D, g: Game): void {
     }
   }
 
+  if (g.orbitalRing > 0) {
+    ctx.save();
+    const progress = 1 - g.orbitalRing;
+    const reach = 20 + progress * (g.reduceMotion ? 240 : 1120);
+    if (!g.reduceMotion) {
+      for (let i = 0; i < 6; i++) {
+        const ang = i * (Math.PI / 3) + progress * 0.8;
+        const bx = g.px + Math.cos(ang) * (90 + progress * 240);
+        const by = g.py + Math.sin(ang) * (60 + progress * 160);
+        ctx.globalAlpha = g.orbitalRing * 0.42;
+        ctx.fillStyle = i % 2 === 0 ? "#ffd24d" : "#7de3ff";
+        ctx.fillRect(bx - 5, by - 520, 10, 520);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(bx - 1.5, by - 520, 3, 520);
+      }
+    }
+    ctx.strokeStyle = "#ffce81";
+    ctx.globalAlpha = g.orbitalRing * (g.reduceMotion ? 0.25 : 0.72);
+    ctx.lineWidth = 3 + g.orbitalRing * 10;
+    ctx.beginPath(); ctx.arc(g.px, g.py, reach, 0, Math.PI * 2); ctx.stroke();
+    if (!g.reduceMotion) {
+      ctx.strokeStyle = "#7de3ff"; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(g.px, g.py, reach * 0.84, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   // player
   if (g.state !== "gameover") {
     const lg = ctx.createRadialGradient(g.px, g.py, 10, g.px, g.py, 190);
@@ -863,6 +1041,26 @@ function renderEntities(ctx: CanvasRenderingContext2D, g: Game): void {
     if (!b.alive) continue;
     if (b.lob) {
       drawGrenade(ctx, b.x, b.y, 1 - b.life / 1.15);
+    } else if (b.vortex) {
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.fillStyle = "rgba(157,107,255,0.28)";
+      ctx.beginPath(); ctx.arc(0, 0, 16, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = b.tracer; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(0, 0, 10, g.time * 8, g.time * 8 + Math.PI * 1.4); ctx.stroke();
+      ctx.fillStyle = "#180c2e";
+      ctx.beginPath(); ctx.arc(0, 0, 5.5, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    } else if (b.ricochet > 0 || b.color === "#ff9f43") {
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(g.time * 22);
+      ctx.fillStyle = b.color;
+      ctx.fillRect(-7, -2, 14, 4);
+      ctx.fillRect(-2, -7, 4, 14);
+      ctx.fillStyle = "#fff3d6";
+      ctx.beginPath(); ctx.arc(0, 0, 4.2, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
     } else {
       const heading = Math.atan2(b.vy, b.vx);
       if (b.curve || b.chill) {
@@ -973,15 +1171,15 @@ function renderHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: numbe
   if (narrow) {
     button(ctx, btns, g, W - 56, 12, 48, 48, "", () => g.togglePause(), { small: true, icon: "pause" });
     panel(ctx, W / 2 - 90, 96, 180, 40, 0.85);
-    txt(ctx, `موج ${g.wave} • مرحله ${g.stage}${isBossWave(g.wave) ? " — باس" : ""}`, W / 2, 110, 13, isBossWave(g.wave) ? "#ff2e88" : INK, "center", 800);
+    txt(ctx, `موج ${g.wave}/${CAMPAIGN_WAVES}${isBossWave(g.wave) ? " • باس" : ""}`, W / 2, 110, 13, isBossWave(g.wave) ? "#ff2e88" : INK, "center", 800);
     const remainingM = g.zombiesLeft + g.zombies.filter((z) => z.alive).length;
     txt(ctx, `${remainingM} زامبی`, W / 2, 126, 11, INK_DIM, "center", 500);
     coinChip(ctx, W / 2 - 100, 144, String(g.wallet.coins), "#ffd24d");
     coinChip(ctx, W / 2 + 4, 144, String(g.wallet.gems), "#c084ff");
   } else {
     panel(ctx, W / 2 - 130, 12, 260, 46, 0.85);
-    txt(ctx, `مرحله ${g.stage} — ${g.map.faName}`, W / 2, 25, 12, INK_DIM, "center", 600);
-    txt(ctx, `موج ${g.wave}${isBossWave(g.wave) ? " — باس" : ""}`, W / 2, 43, 16, isBossWave(g.wave) ? "#ff2e88" : INK, "center", 800);
+    txt(ctx, `نقشه ${g.campaignMap} — ${g.map.faName}`, W / 2, 25, 12, INK_DIM, "center", 600);
+    txt(ctx, `موج ${g.wave}/${CAMPAIGN_WAVES}${isBossWave(g.wave) ? " • باس" : ""}`, W / 2, 43, 16, isBossWave(g.wave) ? "#ff2e88" : INK, "center", 800);
     const remaining = g.zombiesLeft + g.zombies.filter((z) => z.alive).length;
     txt(ctx, `${remaining} زامبی مانده`, W / 2, 70, 11, INK_DIM, "center", 500);
 
@@ -992,7 +1190,11 @@ function renderHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: numbe
     button(ctx, btns, g, W - 56, 92, 48, 48, "", () => g.togglePause(), { small: true, icon: "pause" });
   }
 
-  if (g.waveEventLabel) txt(ctx, g.waveEventLabel, 24, 110, 11, "#ffda79", "left", 700);
+  const statusNotes: string[] = [];
+  if (g.waveEventLabel) statusNotes.push(g.waveEventLabel);
+  if (g.activePacts.size > 0) statusNotes.push(`پیمان ×${g.activePacts.size}`);
+  if (g.nextWaveScreechBuff > 0) statusNotes.push(`هشدار جیغ ×${g.nextWaveScreechBuff}`);
+  if (statusNotes.length) txt(ctx, statusNotes.join(" • "), 24, 110, 11, "#ffda79", "left", 700);
   renderComboBadge(ctx, g, 16, 122);
   renderFieldHud(ctx, g, safeFrame(W, H), 94);
   renderStoryAndIntroOverlay(ctx, g, btns, safeFrame(W, H), 138);
@@ -1019,7 +1221,7 @@ function renderHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: numbe
       label = `${b.faName} — ${b.title}`;
       color = b.colors.glow;
     } else if (g.wave % 5 === 1 && g.wave > 1) {
-      label = `مرحله ${g.stage} — ${g.map.faName}`;
+      label = `نقشه ${g.campaignMap} — ${g.map.faName}`;
       color = "#35e0b0";
     } else {
       label = `موج ${g.wave}`;
@@ -1048,6 +1250,13 @@ function renderHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: numbe
     if (g.secondary) {
       txt(ctx, g.usingSecondary ? "[Q] سلاح اصلی" : `[Q] ${g.secondary.def.faName} (موقت)`, 244, H - 30, 11, INK_DIM, "left", 600);
     }
+  }
+
+  if (g.wave >= ORBITAL_MIN_WAVE) {
+    const ready = g.canActivateOrbital();
+    const label = g.orbitalUsed ? "مداری: مصرف شد" : ready ? "ضربهٔ مداری [E]" : "مداری " + g.orbitalCharge + "/" + ORBITAL_KILLS;
+    if (ready) button(ctx, btns, g, W - 170, H - 71, 154, 48, label, () => { g.activateOrbital(); }, { primary: true, accent: AMBER, small: true });
+    else txt(ctx, label, W - 20, H - 38, 12, INK_DIM, "right", 700);
   }
 
   // dash cooldown
@@ -1208,7 +1417,7 @@ function renderSurvivalTitle(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[]
 
   const titleY = top + (portrait ? 44 : 40);
   txt(ctx, "BLOCKZ", textX, titleY, Math.min(portrait ? 54 : 68, cw * 0.175, tall ? 68 : 48), INK, align, 950, mono);
-  txt(ctx, "مأموریت شهر خاموش", textX, titleY + (tall ? 38 : 31), Math.min(20, cw * 0.062), AMBER, align, 800);
+  txt(ctx, "کمپین شهر خاموش", textX, titleY + (tall ? 38 : 31), Math.min(20, cw * 0.062), AMBER, align, 800);
 
   const stats = `${g.profileName || "قهرمان"} • رکورد موج ${g.bestWave} • ${g.wallet.coins} سکه • ${g.wallet.gems} جم`;
   const toolsY = titleY + (portrait ? Math.max(96, Math.min(180, r.h * 0.22)) : tall ? 84 : 68);
@@ -1216,13 +1425,16 @@ function renderSurvivalTitle(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[]
   txt(ctx, ellipsize(ctx, stats, cw, 11), portrait ? textX : x + cw, profileY, 11, INK_DIM, portrait ? "center" : "right", 700);
 
   const checkpoint = g.checkpointWave();
+  const intermission = g.checkpointIntermission();
+  const resumeLabel = intermission === "perk" ? "ادامه • پاداش موج"
+    : intermission === "shop" ? "ادامه • فروشگاه" : `ادامه • موج ${checkpoint}`;
   const gap = 7, h = 48;
   compactButton(ctx, g, btns, { x, y: toolsY, w: checkpoint > 0 ? (cw - gap) * 0.44 : cw, h },
-    checkpoint > 0 ? "مأموریت جدید" : "شروع مأموریت", () => { g.audio.sfx("ui"); g.state = "select"; }, !checkpoint, false, undefined, "play");
+    checkpoint > 0 ? "نقشه‌ها" : "انتخاب نقشه", () => { g.audio.sfx("ui"); g.state = "select"; }, !checkpoint, false, undefined, "play");
   if (checkpoint > 0) {
     const ww = (cw - gap) * 0.44;
     compactButton(ctx, g, btns, { x: x + ww + gap, y: toolsY, w: cw - ww - gap, h },
-      `ادامه از موج ${checkpoint}`, () => { g.audio.sfx("ui"); g.resumeRun(); }, true, false, CYAN, "resume");
+      resumeLabel, () => { if (g.resumeRun()) g.audio.sfx("ui"); }, true, false, CYAN, "resume");
   }
   const actions: Array<{ label: string; action: () => void; icon?: UiIconKind }> = [
     { label: "آرسنال", icon: "arsenal", action: () => { g.audio.sfx("ui"); g.state = "arsenal"; } },
@@ -1256,8 +1468,8 @@ function renderSurvivalTitle(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[]
     ctx.fillRect(sx + 2, barY, cardW - 4, 34);
     ctx.fillStyle = CYAN;
     ctx.fillRect(sx + cardW - 10, barY + 6, 3, 22);
-    txt(ctx, ellipsize(ctx, "کارت نقشه: بخش صنعتی شهر خاموش", cardW - 22, 11), sx + cardW - 16, barY + 11, 11, INK, "right", 800);
-    txt(ctx, ellipsize(ctx, "دوراهی برق موج ۳–۴ • باس موج ۵: شبح شبکه", cardW - 22, 9.5), sx + cardW - 16, barY + 24, 9.5, CYAN, "right", 600);
+    txt(ctx, ellipsize(ctx, `کمپین • ${g.maxCampaignMap()} نقشه باز از ۳`, cardW - 22, 11), sx + cardW - 16, barY + 11, 11, INK, "right", 800);
+    txt(ctx, ellipsize(ctx, "۳۰۰ موج • باس نهایی پایان هر نقشه", cardW - 22, 9.5), sx + cardW - 16, barY + 24, 9.5, CYAN, "right", 600);
     ctx.restore();
   }
 }
@@ -1267,72 +1479,131 @@ function statBar(ctx: CanvasRenderingContext2D, x: number, y: number, label: str
   bar(ctx, x + 8, y - 5, 80, 8, frac, color);
 }
 
-function renderSelect(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: number, H: number): void {
-  ctx.fillStyle = "rgba(11,14,18,0.72)";
-  ctx.fillRect(0, 0, W, H);
-  txt(ctx, "انتخاب کاراکتر", W / 2, 46, 25, INK, "center", 800);
-  txt(ctx, "هر قهرمان یک قابلیت منحصربه‌فرد دارد", W / 2, 74, 13, INK_DIM, "center", 500);
+function campaignName(id: number): string {
+  return CAMPAIGN_MAPS[id - 1]?.arena.faName ?? CAMPAIGN_MAPS[0].arena.faName;
+}
 
-  const cols = W > 640 ? 3 : 2;
-  const cardW = Math.min(210, (W - 60 - (cols - 1) * 14) / cols);
-  const cardH = 216;
-  const total = cardW * cols + 14 * (cols - 1);
-  const x0 = (W - total) / 2;
-  const y0 = 96;
-
-  CHARACTERS.forEach((c, i) => {
-    const col = i % cols;
-    const row = (i / cols) | 0;
-    const x = x0 + col * (cardW + 14);
-    const y = y0 + row * (cardH + 14);
-    const selected = g.selectedChar === c.id;
-    ctx.save();
-    if (selected) { ctx.shadowColor = RARITY_META[c.rarity].glow; ctx.shadowBlur = 22; }
-    panel(ctx, x, y, cardW, cardH, 0.96);
-    rarityFrame(ctx, x, y, cardW, cardH, c.rarity);
-    ctx.restore();
-
-    ctx.save();
-    ctx.translate(x + cardW / 2, y + cardH * 0.62);
-    ctx.translate(0, Math.sin(g.time * 2 + i) * 3);
-    drawHumanoid(ctx, {
-      colors: c.colors, hat: c.hat, aim: -Math.PI / 2 + Math.sin(g.time + i) * 0.2,
-      walkPhase: g.time * 2, moving: false, hurt: 0, scale: Math.min(1.5, cardW / 120),
-    });
-    ctx.restore();
-
-    txt(ctx, c.name, x + cardW / 2, y + 20, 15, INK, "center", 900, "ui-monospace, Menlo, monospace");
-    txt(ctx, c.serial, x + cardW / 2, y + 38, 10, INK_DIM, "center", 600, "ui-monospace, Menlo, monospace");
-    const meta = RARITY_META[c.rarity];
-    txt(ctx, meta.faLabel, x + cardW / 2, y + 55, 11, meta.color, "center", 800);
-
-    statBar(ctx, x + cardW / 2 - 44, y + cardH - 64, "جان", c.hp / 175, "#6ee7a0");
-    statBar(ctx, x + cardW / 2 - 44, y + cardH - 48, "سرعت", c.speed / 258, "#3ec6ff");
-    txt(ctx, c.passiveFa, x + cardW / 2, y + cardH - 26, 10, "#ffd24d", "center", 600);
-    txt(ctx, c.faName, x + cardW / 2, y + cardH - 10, 12, INK, "center", 700);
-
-    btns.push({
-      x, y, w: cardW, h: cardH,
-      onTap: () => { g.selectedChar = c.id; g.save(); g.audio.sfx("ui"); },
-    });
-    if (selected) {
-      ctx.fillStyle = meta.color;
-      rr(ctx, x + cardW / 2 - 40, y - 11, 80, 22, 11);
-      ctx.fill();
-      txt(ctx, "انتخاب شد", x + cardW / 2, y, 11, "#0b0e12", "center", 800);
-    }
-  });
-
-  const rows = Math.ceil(CHARACTERS.length / cols);
-  const by = y0 + rows * (cardH + 14) + 8;
-  const bw = Math.min(240, W * 0.4);
-  if (by + 60 < H) {
-    button(ctx, btns, g, W / 2 - bw - 10, by, bw, 50, "مبارزه!", () => g.startRun(), { primary: true });
-    button(ctx, btns, g, W / 2 + 10, by, bw, 50, "بازگشت", () => { g.audio.sfx("ui"); g.state = "title"; });
-  } else {
-    button(ctx, btns, g, W - 130, H - 62, 118, 46, "مبارزه!", () => g.startRun(), { primary: true });
-    button(ctx, btns, g, 12, H - 62, 118, 46, "بازگشت", () => { g.audio.sfx("ui"); g.state = "title"; });
+function renderCampaignSelect(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: number, H: number): void {
+  const r = safeFrame(W, H), center = r.x + r.w / 2;
+  const w = Math.min(880, r.w);
+  const x = center - w / 2, bottom = r.y + r.h;
+  renderEclipseSurface(ctx, W, H, g.time, false, g.reduceMotion);
+  if (g.state === "confirmRestart") {
+    const pw = Math.min(500, w);
+    const py = Math.max(r.y + 8, (H - 160) / 2);
+    panel(ctx, center - pw / 2, py, pw, 160, 0.96);
+    txt(ctx, "سیو فعلی جایگزین شود؟", center, py + 30, 21, AMBER, "center", 900);
+    txt(ctx, ellipsize(ctx, `${campaignName(g.checkpointMap())} • موج ${g.checkpointWave()}`, pw - 22, 14),
+      center, py + 59, 14, INK, "center", 700);
+    txt(ctx, "شروع مأموریت جدید، سیو این دور را جایگزین می‌کند.", center, py + 83, 11, INK_DIM, "center", 600);
+    menuRows(ctx, g, btns, center - pw / 2 + 12, py + 104, pw - 24, 44, [
+      { label: "انصراف", action: () => { g.focusedBtnIdx = -1; g.state = "select"; }, primary: true, icon: "resume" },
+      { label: "جایگزینی و شروع", action: () => g.startRun(), accent: ALERT, icon: "play" },
+    ], 2);
+    return;
   }
+
+  txt(ctx, "نقشهٔ مأموریت", center, r.y + 18, r.h < 450 ? 23 : 29, INK, "center", 900);
+  txt(ctx, "سه نقشه • هر نقشه ۱۰۰ موج • شکست باس نهایی، مسیر بعدی را باز می‌کند",
+    center, r.y + 45, 11.5, INK_DIM, "center", 700);
+
+  const strip = 64, cardsY = r.y + 64, heroY = bottom - 104;
+  const vertical = w < 520 && r.h > 420;
+  const gap = 9, cardW = vertical ? w : (w - 2 * gap) / 3;
+  const cardH = vertical ? Math.min(100, (heroY - cardsY - 28) / 3) : Math.min(230, heroY - cardsY - 12);
+  for (let i = 0; i < CAMPAIGN_MAPS.length; i++) {
+    const m = CAMPAIGN_MAPS[i], no = i + 1;
+    const rx = vertical ? x : x + (2 - i) * (cardW + gap);
+    const ry = vertical ? cardsY + i * (cardH + gap) : cardsY;
+    const selected = g.selectedCampaignMap === no, locked = no > g.maxCampaignMap();
+    panel(ctx, rx, ry, cardW, cardH, 0.95);
+    ctx.save();
+    platePath(ctx, rx + 2, ry + 2, cardW - 4, cardH - 4, 9);
+    ctx.clip();
+    const sceneH = vertical ? cardH : Math.max(46, cardH * 0.46);
+    const sceneW = vertical ? cardW * 0.38 : cardW;
+    ctx.fillStyle = m.arena.floor;
+    ctx.fillRect(rx, ry, sceneW, sceneH);
+    ctx.globalAlpha = locked ? 0.35 : 0.9;
+    ctx.fillStyle = m.arena.obstacleTop;
+    for (const o of m.arena.obstacles) {
+      ctx.fillRect(rx + 8 + o.x / 2600 * (sceneW - 16), ry + 5 + o.y / 1800 * (sceneH - 10),
+        Math.max(2, o.w / 2600 * (sceneW - 16)), Math.max(2, o.h / 1800 * (sceneH - 10)));
+    }
+    ctx.strokeStyle = m.accent;
+    ctx.setLineDash([4, 6]); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(rx + 9, ry + sceneH * 0.8);
+    ctx.lineTo(rx + sceneW * 0.42, ry + sceneH * 0.57);
+    ctx.lineTo(rx + sceneW * 0.57, ry + sceneH * 0.66);
+    ctx.lineTo(rx + sceneW * 0.91, ry + sceneH * 0.19); ctx.stroke();
+    ctx.restore();
+    const titleX = rx + cardW - 12;
+    const titleY = vertical ? ry + cardH * 0.27 : ry + sceneH + 14;
+    const textW = (vertical ? cardW * 0.61 : cardW) - 22;
+    const shade = locked ? INK_DIM : m.accent;
+    txt(ctx, ellipsize(ctx, `${no} · ${m.arena.faName}`, textW, 15), titleX, titleY, 15, locked ? INK_DIM : INK, "right", 850);
+    if (cardH > 72) {
+      txt(ctx, ellipsize(ctx, m.caption, textW, 10.5), titleX, titleY + 19, 10.5, INK_DIM, "right", 600);
+    }
+    const completed = no <= g.completedCampaignMaps();
+    const status = locked ? `قفل • باس نقشهٔ ${no - 1}` :
+      selected ? "✓ انتخاب‌شده   |   ۱۰۰ موج" : completed ? "✓ فتح‌شده   |   ۱۰۰ موج" : "باز   |   ۱۰۰ موج";
+    txt(ctx, ellipsize(ctx, status, textW, 10.5), titleX, ry + cardH - 13, 10.5, shade, "right", 800);
+    ctx.strokeStyle = selected ? m.accent : locked ? "#252730" : "#3c4656";
+    ctx.lineWidth = selected || (!locked && g.focusedBtnIdx === btns.length) ? 2 : 1;
+    platePath(ctx, rx + 1, ry + 1, cardW - 2, cardH - 2, 9); ctx.stroke();
+    if (!locked) btns.push({ x: rx, y: ry, w: cardW, h: cardH, onTap: () => {
+      if (g.selectCampaignMap(no)) g.audio.sfx("ui");
+    } });
+  }
+
+  const cIdx = Math.max(0, CHARACTERS.findIndex(c => c.id === g.selectedChar));
+  const ch = CHARACTERS[cIdx];
+  const cycle = (n: number) => {
+    g.selectedChar = CHARACTERS[(cIdx + n + CHARACTERS.length) % CHARACTERS.length].id;
+    g.save(); g.audio.sfx("ui");
+  };
+  const top = heroY + 1;
+  panel(ctx, x, top, w, strip - 8, 0.94);
+  ctx.save(); ctx.translate(x + 78, top + 50);
+  drawHumanoid(ctx, { colors: ch.colors, hat: ch.hat, aim: -0.3, walkPhase: 0, moving: false, hurt: 0, scale: 0.82 });
+  ctx.restore();
+  const textSpace = w - 164;
+  txt(ctx, ellipsize(ctx, `شخصیت: ${ch.faName}`, textSpace, 14), center + 12, top + 17, 14, INK, "center", 800);
+  txt(ctx, ellipsize(ctx, `${ch.passiveFa} • جان ${ch.hp}`, textSpace, 10.5), center + 12, top + 38, 10.5, AMBER, "center", 650);
+  compactButton(ctx, g, btns, { x: x + 5, y: top + 5, w: 48, h: 46 }, "‹", () => cycle(-1));
+  compactButton(ctx, g, btns, { x: x + w - 53, y: top + 5, w: 48, h: 46 }, "›", () => cycle(1));
+  const hasSave = g.checkpointWave() > 0;
+  menuRows(ctx, g, btns, x, bottom - 44, w, 44, [
+    { label: "بازگشت", action: () => { g.state = "title"; g.audio.sfx("ui"); }, icon: "exit" },
+    ...(hasSave ? [{ label: `ادامهٔ موج ${g.checkpointWave()}`, action: () => { g.resumeRun(); }, icon: "resume" as const }] : []),
+    { label: "شروع مأموریت", action: () => g.requestStartRun(), primary: true, icon: "play" },
+  ], hasSave ? 3 : 2);
+}
+
+function renderCampaignVictory(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: number, H: number): void {
+  const r = safeFrame(W, H), center = r.x + r.w / 2;
+  const w = Math.min(540, r.w);
+  const hh = Math.min(224, r.h - 16), x = center - w / 2, y = r.y + (r.h - hh) / 2;
+  const next = g.campaignMap + 1, allClear = next > CAMPAIGN_MAPS.length;
+  const accent = CAMPAIGN_MAPS[g.campaignMap - 1]?.accent ?? CYAN;
+  renderEclipseSurface(ctx, W, H, g.time, false, g.reduceMotion);
+  panel(ctx, x, y, w, hh, 0.96);
+  ctx.strokeStyle = accent; ctx.lineWidth = 2;
+  platePath(ctx, x + 1, y + 1, w - 2, hh - 2, 12); ctx.stroke();
+  txt(ctx, "◆  ۱۰۰ / ۱۰۰  ◆", center, y + 26, 13, accent, "center", 900);
+  txt(ctx, allClear ? "کمپین فتح شد" : "باس نهایی شکست خورد", center, y + 64, 27, INK, "center", 950);
+  const description = allClear ? "هر سه نقشه و ۳۰۰ موج را تمام کردی." : `مسیر بعدی باز شد: ${campaignName(next)}`;
+  txt(ctx, ellipsize(ctx, description, w - 24, 14), center, y + 100, 14, accent, "center", 800);
+  txt(ctx, ellipsize(ctx, `${campaignName(g.campaignMap)} • امتیاز ${g.score} • ${g.kills} کشتار`, w - 24, 11),
+    center, y + 131, 11, INK_DIM, "center", 600);
+  menuRows(ctx, g, btns, x + 12, y + hh - 58, w - 24, 46, [
+    { label: "منوی اصلی", action: () => { g.focusedBtnIdx = -1; g.state = "title"; g.audio.startMusic(0); }, icon: "exit" },
+    { label: allClear ? "نقشه‌ها" : "نقشهٔ بعدی", action: () => {
+      if (!allClear) g.selectCampaignMap(next);
+      g.focusedBtnIdx = -1; g.state = "select"; g.audio.sfx("ui");
+    }, primary: true, accent, icon: "play" },
+  ], 2);
 }
 
 // ================================================================ arsenal
@@ -1346,18 +1617,19 @@ function renderArsenal(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: n
   coinChip(ctx, W / 2 + 14, 84, String(g.wallet.gems), "#c084ff");
 
   const cols = W > 1050 ? 4 : W > 680 ? 3 : 2;
-  const cardW = Math.min(230, (W - 40 - (cols - 1) * 12) / cols);
-  const cardH = 196;
+  const gap = 10;
+  const cardW = Math.min(230, (W - 40 - (cols - 1) * gap) / cols);
+  const cardH = 166;
   const rows = Math.ceil(WEAPONS.length / cols);
-  const totalW = cardW * cols + 12 * (cols - 1);
+  const totalW = cardW * cols + gap * (cols - 1);
   const x0 = (W - totalW) / 2;
-  const y0 = 126;
+  const y0 = 114;
 
   WEAPONS.forEach((w, i) => {
     const col = i % cols;
     const row = (i / cols) | 0;
-    const x = x0 + col * (cardW + 12);
-    const y = y0 + row * (cardH + 12);
+    const x = x0 + col * (cardW + gap);
+    const y = y0 + row * (cardH + gap);
     const unlocked = g.unlocked.has(w.id);
     const selected = g.selectedWeapon === w.id;
     ctx.save();
@@ -1367,33 +1639,26 @@ function renderArsenal(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: n
     ctx.restore();
 
     const meta = RARITY_META[w.rarity];
-    txt(ctx, w.faName, x + cardW / 2, y + 16, 13, INK, "center", 800);
-    txt(ctx, meta.faLabel, x + cardW / 2, y + 45, 10, meta.color, "center", 800);
+    txt(ctx, w.faName, x + cardW / 2, y + 15, 13, INK, "center", 800);
+    txt(ctx, meta.faLabel, x + cardW / 2, y + 34, 10, meta.color, "center", 800);
 
-    // gun glyph
     ctx.save();
-    ctx.translate(x + cardW / 2, y + 76);
-    ctx.fillStyle = "#2c3540";
-    ctx.fillRect(-34, -6, 52, 10);
-    ctx.fillRect(8, -4, 22, 5);
-    ctx.fillRect(-20, 4, 10, 12);
-    ctx.fillStyle = w.color;
-    ctx.fillRect(2, -9, 14, 4);
-    ctx.fillRect(30, -3, 8, 3);
+    ctx.translate(x + cardW / 2, y + 60);
+    drawArsenalGlyph(ctx, w);
     ctx.restore();
 
-    statBar(ctx, x + cardW / 2 - 46, y + 116, "آسیب", w.damage / 90, "#ff6b6b");
-    statBar(ctx, x + cardW / 2 - 46, y + 132, "شلیک", w.fireRate / 18, "#3ec6ff");
-    statBar(ctx, x + cardW / 2 - 46, y + 148, "خشاب", w.magSize / 90, "#6ee7a0");
+    statBar(ctx, x + cardW / 2 - 46, y + 92, "آسیب", w.damage / 90, "#ff6b6b");
+    statBar(ctx, x + cardW / 2 - 46, y + 106, "شلیک", w.fireRate / 18, "#3ec6ff");
+    statBar(ctx, x + cardW / 2 - 46, y + 120, "خشاب", w.magSize / 90, "#6ee7a0");
 
     const label = selected ? "✓ انتخاب شده" : unlocked ? "انتخاب" : `باز کردن — ${w.price} سکه`;
     const afford = unlocked || g.wallet.coins >= w.price;
-    button(ctx, btns, g, x + 12, y + cardH - 38, cardW - 24, 30, label, () => { g.buyWeapon(w); }, { small: true, primary: selected, disabled: !afford && !unlocked });
+    button(ctx, btns, g, x + 12, y + cardH - 36, cardW - 24, 28, label, () => { g.buyWeapon(w); }, { small: true, primary: selected, disabled: !afford && !unlocked });
   });
 
-  const gridBottom = y0 + rows * (cardH + 12);
-  const by = gridBottom + 8 < H - 60 ? gridBottom + 8 : H - 60;
-  button(ctx, btns, g, W / 2 - 100, by, 200, 46, "بازگشت", () => { g.audio.sfx("ui"); g.state = "title"; });
+  const gridBottom = y0 + rows * (cardH + gap);
+  const by = gridBottom + 8 < H - 56 ? gridBottom + 8 : H - 56;
+  button(ctx, btns, g, W / 2 - 100, by, 200, 44, "بازگشت", () => { g.audio.sfx("ui"); g.state = "title"; });
 }
 
 // ================================================================ talents
@@ -1551,17 +1816,20 @@ function renderStoryAndIntroOverlay(
   }
 
   // Readable 1-line RTL story subtitle strip away from combat center
-  if (g.storyBanner) {
+  const banner = g.storyBanner ?? (g.waveBannerT > 0 && g.waveEventDescription && g.waveEventLabel
+    ? { title: g.waveEventLabel, sub: g.waveEventDescription, color: AMBER, ttl: g.waveBannerT }
+    : null);
+  if (banner) {
     const w = Math.min(r.w - 14, 470);
     const x = r.x + (r.w - w) / 2;
-    const alpha = Math.min(1, g.storyBanner.ttl / 0.6);
+    const alpha = Math.min(1, banner.ttl / 0.6);
     ctx.save();
     ctx.globalAlpha = alpha;
     panel(ctx, x, y, w, 36, 0.92);
-    ctx.fillStyle = g.storyBanner.color;
+    ctx.fillStyle = banner.color;
     ctx.fillRect(x + w - 4, y + 5, 3, 26);
-    txt(ctx, ellipsize(ctx, g.storyBanner.title, w - 24, 11), x + w - 12, y + 11, 11, g.storyBanner.color, "right", 800);
-    txt(ctx, ellipsize(ctx, g.storyBanner.sub, w - 24, 10), x + w - 12, y + 25, 10, INK, "right", 600);
+    txt(ctx, ellipsize(ctx, banner.title, w - 24, 11), x + w - 12, y + 11, 11, banner.color, "right", 800);
+    txt(ctx, ellipsize(ctx, banner.sub, w - 24, 10), x + w - 12, y + 25, 10, INK, "right", 600);
     ctx.restore();
   }
 }
@@ -1650,15 +1918,14 @@ function renderPaused(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: nu
   ctx.fillStyle = "rgba(11,14,18,0.75)";
   ctx.fillRect(0, 0, W, H);
   txt(ctx, "توقف", W / 2, H * 0.18, 32, INK, "center", 900);
-  txt(ctx, `موج ${g.wave} • مرحله ${g.stage} • ${g.kills} کشتار`, W / 2, H * 0.18 + 34, 13, INK_DIM, "center", 600);
+  txt(ctx, `موج ${g.wave}/${CAMPAIGN_WAVES} • پس از خروج از ابتدای همین موج ادامه می‌دهی`, W / 2, H * 0.18 + 34, 13, INK_DIM, "center", 600);
   const bw = Math.min(260, W * 0.6);
   const y0 = H * 0.28;
   button(ctx, btns, g, W / 2 - bw / 2, y0, bw, 48, "ادامه (Esc)", () => g.togglePause(), { primary: true, icon: "resume" });
   button(ctx, btns, g, W / 2 - bw / 2, y0 + 56, bw, 48, "تنظیمات و کنترل", () => g.openSettings("paused"), { icon: "settings" });
   button(ctx, btns, g, W / 2 - bw / 2, y0 + 112, bw, 48, `${g.audio.muted ? "صدا: خاموش" : "صدا: روشن"} (M)`, () => { g.audio.toggleMute(); }, { icon: g.audio.muted ? "soundOff" : "soundOn" });
   button(ctx, btns, g, W / 2 - bw / 2, y0 + 168, bw, 48, "تلنت‌ها", () => { g.audio.sfx("ui"); g.prevState = "paused"; g.state = "talents"; }, { icon: "talents" });
-  button(ctx, btns, g, W / 2 - bw / 2, y0 + 224, bw, 48, "شروع دوباره", () => { g.audio.sfx("ui"); g.startRun(); }, { icon: "play" });
-  button(ctx, btns, g, W / 2 - bw / 2, y0 + 280, bw, 48, "خروج به منو", () => { g.audio.sfx("ui"); g.state = "title"; g.audio.startMusic(0); }, { icon: "exit" });
+  button(ctx, btns, g, W / 2 - bw / 2, y0 + 224, bw, 48, "خروج به منو", () => { g.audio.sfx("ui"); g.state = "title"; g.audio.startMusic(0); }, { icon: "exit" });
 }
 
 function renderGameover(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: number, H: number): void {
@@ -1673,7 +1940,7 @@ function renderGameover(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: 
   panel(ctx, W / 2 - 190, H * 0.24, 380, 214, 0.95);
   const coinsEarned = g.wallet.coins - g.coinsAtRunStart;
   const rows: Array<[string, string]> = [
-    ["موجِ طی‌شده", `موج ${g.wave} (مرحله ${g.stage})`],
+    ["موجِ طی‌شده", `موج ${g.wave}/${CAMPAIGN_WAVES} • نقشه ${g.campaignMap}`],
     ["بهترین ترکیب", `${g.bestCombo}×`],
     ["سکهٔ این مأموریت", (coinsEarned >= 0 ? "+" : "") + String(coinsEarned)],
     ["امتیاز نهایی", String(g.score)],
@@ -1703,7 +1970,7 @@ let insets: { w: number; h: number; t: number; r: number; b: number; l: number }
 function useCompactLayout(g: Game, w: number, h: number): boolean {
   if (g.input.isTouchDevice || w < 940 || h < 645) return true;
   if (g.state === "profile") return 208 + g.profiles.list.length * 98 > h;
-  if (g.state === "arsenal") return 188 + Math.ceil(WEAPONS.length / (w > 1050 ? 4 : 3)) * 208 > h;
+  if (g.state === "arsenal") return 172 + Math.ceil(WEAPONS.length / (w > 1050 ? 4 : 3)) * 176 > h;
   if (g.state === "select") return 165 + Math.ceil(CHARACTERS.length / 3) * 230 > h;
   if (g.state === "talents") return 224 + Math.max(...["offense", "defense", "utility"].map(key =>
     TALENTS.filter(t => t.branch === key).length)) * 118 > h;
@@ -1799,7 +2066,7 @@ function renderCompactHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], r
   const statsX = r.x + hpW + 7, statsW = right - 56 - statsX;
   panel(ctx, statsX, r.y, statsW, cardH, 0.88);
   const remaining = g.zombiesLeft + g.zombies.filter((z) => z.alive).length;
-  txt(ctx, ellipsize(ctx, `موج ${g.wave}`, statsW * 0.46, 11), statsX + statsW - 8, r.y + 13, 11, isBossWave(g.wave) ? ALERT : INK, "right", 800);
+  txt(ctx, ellipsize(ctx, `موج ${g.wave}/${CAMPAIGN_WAVES}`, statsW * 0.46, 11), statsX + statsW - 8, r.y + 13, 11, isBossWave(g.wave) ? ALERT : INK, "right", 800);
   txt(ctx, ellipsize(ctx, `دشمن ${remaining}`, statsW * 0.48, 11), statsX + 8, r.y + 13, 11, INK, "left", 800);
   const routeNote = g.powerRoute === "safe" ? " • مسیر امن" : g.powerRoute === "risky" ? " • پرریسک" : "";
   txt(ctx, ellipsize(ctx, `${g.map.faName}${routeNote}`, land ? statsW * 0.56 : statsW - 12, 10), land ? statsX + 9 : statsX + statsW / 2, r.y + (land ? 30 : 31), 10, g.powerRoute === "risky" ? AMBER : g.powerRoute === "safe" ? CYAN : INK_DIM, land ? "left" : "center", 700);
@@ -1810,7 +2077,9 @@ function renderCompactHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], r
     const bw = Math.min(340, r.w * 0.78), x = r.x + (r.w - bw) / 2, y = r.y + cardH + 6;
     panel(ctx, x, y, bw, 34, 0.92);
     const phaseTag = boss.bossEnraged ? " • فاز ۲" : "";
-    const stateCue = boss.bossPose === "coil" ? " • شلیک!" : boss.bossPose === "twitch" ? " • فریب" : boss.bossPose === "recovery" ? " • آسیب‌پذیر" : "";
+    const cueByAttack = { charge: "یورش", beam: "هدف‌گیری پرتو", necro: "احضار", venom: "بارش زهر", burst: "رگبار" };
+    const stateCue = boss.bossPose === "coil" ? ` • هشدار: ${cueByAttack[boss.boss.attack]}` :
+      boss.bossPose === "twitch" ? " • فریب" : boss.bossPose === "recovery" ? " • فرصت ضدحمله" : "";
     txt(ctx, ellipsize(ctx, `${boss.boss.faName} — ${boss.boss.title}${phaseTag}${stateCue}`, bw - 14, 11), x + bw / 2, y + 11, 11, boss.bossPose === "recovery" ? CYAN : boss.bossEnraged ? AMBER : INK, "center", 800);
     bar(ctx, x + 7, y + 22, bw - 14, 6, boss.hp / boss.maxHp, boss.bossEnraged ? AMBER : ALERT, "#1a2230");
   }
@@ -1846,6 +2115,12 @@ function renderCompactHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], r
   if (g.secondary) compactHudHitButton(ctx, g, btns, { x: ax - 2 * (aw + 6), y: by, w: aw, h: ah }, padX, 4, "تعویض", () => g.input.actions.add("KeyQ"),
     false, undefined, undefined, opacity);
 
+  if (g.wave >= ORBITAL_MIN_WAVE) {
+    const ready = g.canActivateOrbital();
+    if (ready) compactHudHitButton(ctx, g, btns, { x: right - 76, y: by - 58, w: 76, h: 48 }, 4, 3, "مداری", () => { g.activateOrbital(); }, true, AMBER, undefined, opacity);
+    else txt(ctx, g.orbitalUsed ? "مداری: مصرف شد" : `مداری ${g.orbitalCharge}/${ORBITAL_KILLS}`, r.x + 5, lower - 52, 10, AMBER, "left", 700);
+  }
+
   // Subtle first-run touch onboarding hints (disappear forever once Aim & Dash are used)
   if (!g.tutorialSeen && g.wave === 1 && g.introT <= 0) {
     if (!g.seenDashHint) {
@@ -1860,11 +2135,15 @@ function renderCompactHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], r
   if (g.dashArmed > 0) txt(ctx, "دش دقیق • شلیک تقویت شد", right, statusY, 10, "#e5b3ff", "right", 800);
   const objectiveY = r.y + cardH + (boss ? 42 : 5);
   renderFieldHud(ctx, g, r, objectiveY);
-  const storyY = boss ? r.y + r.h - 86 : objectiveY + (g.fieldObjective || g.rushOffer?.state === "active" ? 42 : 20);
+  const storyY = boss ? r.y + r.h - 86 : objectiveY + (g.fieldObjective || g.rushOffer?.state === "active" ? 42 : 25);
   renderStoryAndIntroOverlay(ctx, g, btns, r, storyY);
   if (!g.fieldObjective && !g.rushOffer) {
-    const event = g.waveEventLabel || (g.waveBannerT > 0 && !boss ? `موج ${g.wave} • ${g.map.faName}` : "");
-    if (event) txt(ctx, ellipsize(ctx, event, r.w - 24, 11), r.x + r.w / 2, objectiveY + 8, 11, AMBER, "center", 800);
+    const compactNotes: string[] = [];
+    const baseEvent = g.waveEventLabel || (g.waveBannerT > 0 && !boss ? `موج ${g.wave} • ${g.map.faName}` : "");
+    if (baseEvent) compactNotes.push(baseEvent);
+    if (g.activePacts.size > 0) compactNotes.push(`پیمان ×${g.activePacts.size}`);
+    if (g.nextWaveScreechBuff > 0) compactNotes.push(`جیغ ×${g.nextWaveScreechBuff}`);
+    if (compactNotes.length) txt(ctx, ellipsize(ctx, compactNotes.join(" • "), r.w - 24, 11), r.x + r.w / 2, objectiveY + 5, 11, AMBER, "center", 800);
   } else if (g.surgeRemaining > 0) {
     txt(ctx, `فشار نهایی • ${Math.ceil(g.surgeRemaining)} ث`, r.x + r.w / 2, objectiveY + 46, 10, ALERT, "center", 800);
   }
@@ -1886,7 +2165,7 @@ function renderCompactHUD(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], r
 }
 
 interface ListItem {
-  title: string; sub: string; onTap: () => void;
+  title: string; sub: string; sub2?: string; sub2Color?: string; onTap: () => void;
   selected?: boolean; disabled?: boolean; color?: string;
   art?: (ctx: CanvasRenderingContext2D) => void;
   action?: { label: string; onTap: () => void };
@@ -1896,7 +2175,8 @@ function compactList(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], r: Rec
                      rowsBottom = 1): void {
   const v = viewState(g);
   const cols = r.w >= 600 ? 3 : r.w >= 410 ? 2 : 1;
-  const footerH = rowsBottom * 50 + 4, itemH = 62, gap = 7;
+  const hasTwoSub = items.some(it => !!it.sub2);
+  const footerH = rowsBottom * 50 + 4, itemH = hasTwoSub && r.h >= 230 ? 74 : 62, gap = 7;
   const hasPages = items.length > Math.max(1, Math.floor((r.h - footerH) / (itemH + gap))) * cols;
   const bottomSpace = hasPages ? 49 : 0;
   const rows = Math.max(1, Math.floor((r.h - footerH - bottomSpace) / (itemH + gap)));
@@ -1923,11 +2203,14 @@ function compactList(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], r: Rec
     const actionW = item.action ? 52 : 0;
     const textW = cardW - (item.art ? 77 : 24) - actionW;
     if (item.art) {
-      ctx.save(); ctx.translate(x + 37, yy + 36);
+      ctx.save(); ctx.translate(x + 37, yy + itemH * 0.56);
       item.art(ctx); ctx.restore();
     }
-    txt(ctx, ellipsize(ctx, item.title, textW, 14), x + cardW - 10 - actionW, yy + 19, 14, item.disabled ? INK_DIM : INK, "right", 800);
-    txt(ctx, ellipsize(ctx, item.sub, textW, 11), x + cardW - 10 - actionW, yy + 42, 11, color, "right", 600);
+    txt(ctx, ellipsize(ctx, item.title, textW, 13.5), x + cardW - 10 - actionW, yy + (item.sub2 ? 17 : 19), 13.5, item.disabled ? INK_DIM : INK, "right", 800);
+    txt(ctx, ellipsize(ctx, item.sub, textW, 11), x + cardW - 10 - actionW, yy + (item.sub2 ? 38 : 42), 11, color, "right", 600);
+    if (item.sub2) {
+      txt(ctx, ellipsize(ctx, item.sub2, textW, 11), x + cardW - 10 - actionW, yy + 57, 11, item.sub2Color || "#ff7885", "right", 700);
+    }
     btns.push({ x, y, w: cardW - actionW, h: itemH, onTap: item.disabled ? () => g.audio.sfx("empty") : item.onTap });
     if (item.action) compactButton(ctx, g, btns, { x: x + cardW - 47, y: yy + 9, w: 42, h: 44 },
       item.action.label, item.action.onTap);
@@ -2001,17 +2284,6 @@ function renderCompact(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: n
       ], 2);
       break;
     }
-    case "select": {
-      header("انتخاب شخصیت", "هر شخصیت قابلیت متفاوتی دارد");
-      compactList(ctx, g, btns, listRect, CHARACTERS.map((c) => ({
-        title: `${g.selectedChar === c.id ? "✓ " : ""}${c.faName} • ${c.name}`,
-        sub: `${c.passiveFa} • جان ${c.hp}`, color: RARITY_META[c.rarity].color, selected: g.selectedChar === c.id,
-        art: (cctx: CanvasRenderingContext2D) => drawHumanoid(cctx, { colors: c.colors, hat: c.hat,
-          aim: -0.3, walkPhase: g.time * 2.8, moving: false, hurt: 0, scale: 0.63 }),
-        onTap: () => { g.selectedChar = c.id; g.save(); g.audio.sfx("ui"); },
-      })), [{ label: "شروع مبارزه", action: () => g.startRun(), primary: true }, back]);
-      break;
-    }
     case "arsenal": {
       header("آرسنال", `${WEAPONS.length} سلاح • موجودی ${g.wallet.coins} سکه`);
       compactList(ctx, g, btns, listRect, WEAPONS.map((w) => ({
@@ -2039,7 +2311,8 @@ function renderCompact(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: n
       break;
     }
     case "shop": {
-      header(`موج ${g.wave} تمام شد`, `موجودی: ${g.wallet.coins} سکه • برای خرید لمس کن (تکمیل ترکیب = قدرت دوچندان)`);
+      const pactBadge = g.activePacts.size > 0 ? ` • پیمان‌های فعال: ${g.activePacts.size}` : g.pactTaken ? " • پیمان این موج بسته شد" : "";
+      header(`موج ${g.wave} تمام شد`, `موجودی: ${g.wallet.coins} سکه${pactBadge} • برای خرید لمس کن`);
       const offer = g.shopWeaponOffer();
       const offers = g.shopOfferChoices();
       const upgrades: ListItem[] = offers.map((u) => {
@@ -2059,6 +2332,18 @@ function renderCompact(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: n
           onTap: () => { g.buyUpgrade(u); },
         };
       });
+      if (!g.pactTaken && g.pactOffers.length > 0) {
+        for (const pact of g.pactOffers) {
+          upgrades.push({
+            title: `⚡ پیمان: ${pact.faName}`,
+            sub: `پاداش: ${pact.rewardFa}`,
+            sub2: `ریسک: ${pact.riskFa}`,
+            sub2Color: "#ff7885",
+            color: pact.color,
+            onTap: () => { g.acceptPact(pact); },
+          });
+        }
+      }
       if (offer) upgrades.unshift({
         title: `★ سلاح: ${offer.def.faName} • ${offer.cost} سکه`,
         sub: g.wallet.coins < offer.cost ? `کمبود ${offer.cost - g.wallet.coins} سکه • ${offer.def.desc}` : "پیشنهاد این موج؛ فوراً تجهیز می‌شود",
@@ -2081,14 +2366,13 @@ function renderCompact(ctx: CanvasRenderingContext2D, g: Game, btns: Btn[], W: n
       break;
     }
     case "paused": {
-      header("بازی متوقف شد", `موج ${g.wave} • ${g.map.faName} • ${g.kills} کشتار`);
+      header("بازی متوقف شد", `موج ${g.wave}/${CAMPAIGN_WAVES} • خروج: ادامه از ابتدای همین موج`);
       const w = Math.min(540, r.w);
       menuRows(ctx, g, btns, cx - w / 2, r.y + 68, w, 48, [
         { label: "ادامه", action: () => g.togglePause(), primary: true, icon: "resume" },
         { label: "تنظیمات", action: () => g.openSettings("paused"), icon: "settings" },
         { label: g.audio.muted ? "صدا خاموش" : "صدا روشن", action: () => g.audio.toggleMute(), icon: g.audio.muted ? "soundOff" : "soundOn" },
         { label: "تلنت‌ها", action: () => { g.prevState = "paused"; g.state = "talents"; }, icon: "talents" },
-        { label: "شروع دوباره", action: () => g.startRun(), icon: "play" },
         { label: "منوی اصلی", action: () => { g.state = "title"; g.audio.startMusic(0); }, icon: "exit" },
       ], 2);
       break;
@@ -2205,6 +2489,16 @@ function drawArsenalGlyph(ctx: CanvasRenderingContext2D, w: WeaponDef): void {
     case "lob":
       ctx.beginPath(); ctx.arc(0, 0, 10, 0, Math.PI * 2); ctx.fill();
       ctx.fillRect(-4, -15, 8, 5); break;
+    case "shock":
+      ctx.fillRect(-15, -5, 13, 10);
+      ctx.fillRect(-2, -8, 6, 16);
+      ctx.beginPath(); ctx.arc(4, 0, 12, -0.85, 0.85); ctx.stroke(); break;
+    case "ricochet":
+      ctx.beginPath(); ctx.arc(0, 0, 10, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillRect(-13, -2, 26, 4); ctx.fillRect(-2, -13, 4, 26); break;
+    case "vortex":
+      ctx.beginPath(); ctx.arc(0, 0, 12, 0.3, Math.PI * 1.75); ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.fill(); break;
     default:
       block(ctx, -17, -5, 30, 8, w.color);
       ctx.fillRect(7, -3, 11, 3); ctx.fillRect(-12, 4, 6, 8);

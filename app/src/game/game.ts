@@ -7,8 +7,8 @@
 import {
   CHARACTERS, WEAPONS, ZOMBIES, UPGRADES, PERKS, TALENTS, BOSSES, SYNERGY_META,
   type CharacterDef, type WeaponDef, type ZombieDef, type ZombieKind, type UpgradeDef,
-  type BossDef, type MapDef, type PerkDef, type TalentDef,
-  waveScale, waveComposition, isBossWave, waveSize, upgradeCost, bossForWave,
+  type BossDef, type MapDef, type MapObstacle, type PerkDef, type TalentDef,
+  waveScale, isBossWave, waveSize, upgradeCost, bossForWave,
   stageForWave, mapForStage, xpNeed,
 } from "./data";
 import {
@@ -25,10 +25,15 @@ import {
 import { AIM_DRAG_THRESHOLD, type Input2D } from "./input2d";
 import type { AudioSystem } from "./audio";
 import { storage } from "./storage";
+import { bossPath, circleEntry, rectEntry, wavePressure, updateMastery, ORBITAL_KILLS, ORBITAL_MIN_WAVE } from "./escalation";
+
+import { CAMPAIGN_MAPS, CAMPAIGN_WAVES, campaignRole, campaignWave } from "./campaign";
+import { SeededRng, hashInts } from "./rng";
+import { TACTICAL_PACTS, drawPactOffers, type TacticalPact } from "./pacts";
 
 export type UiState =
   | "profile" | "profileNew" | "title" | "select" | "arsenal" | "talents" | "settings"
-  | "perk" | "playing" | "shop" | "paused" | "gameover";
+  | "perk" | "playing" | "shop" | "paused" | "gameover" | "confirmRestart";
 
 const ARENA_W = 2600;
 const ARENA_H = 1800;
@@ -108,6 +113,8 @@ interface Bullet {
   lob: boolean;
   curve: number;
   chill: boolean;
+  ricochet: number;
+  vortex: boolean;
   hit: Set<Zombie>;
 }
 
@@ -196,6 +203,28 @@ interface WeaponSlot {
 
 // ---------------------------------------------------------------- game
 
+export interface MapGate {
+  id: string;
+  x: number; y: number; w: number; h: number;
+  timer: number; cycle: number; warnAt: number; closeAt: number;
+  state: "open" | "warning" | "closed";
+  label: string;
+}
+
+export interface ArenaVent {
+  id: string;
+  x: number; y: number; r: number;
+  timer: number; cycle: number; warnAt: number; activeAt: number;
+  state: "idle" | "warning" | "active";
+}
+
+export interface LabQuarantine {
+  id: string;
+  x: number; y: number; r: number;
+  timer: number; cycle: number; warnAt: number; activeAt: number;
+  state: "safe" | "warning" | "active";
+}
+
 export class Game {
   profiles = new Profiles();
 
@@ -238,6 +267,13 @@ export class Game {
   private runSeed = 0;
   private waveEvent: WaveEvent = "normal";
   waveEventLabel = "";
+  waveEventDescription = "";
+  campaignMap = 1;
+  selectedCampaignMap = 1;
+  campaignWon = false;
+  private clearedCampaignMaps = 0;
+  private campaignPlan = campaignWave(0, 1, 0);
+  private bankedEconomy: Pick<ProfileSave, "coins" | "gems" | "level" | "xp" | "talentPoints" | "totalKills"> | null = null;
   fieldObjective: FieldObjective | null = null;
   powerRoute: PowerRouteChoice = "none";
   shotRecoilT = 0;
@@ -245,10 +281,28 @@ export class Game {
   surgeRemaining = 0;
   private fieldPlan: FieldKind | null = null;
   private waveElapsed = 0;
+  private mastery = 0;
+  private killsAtWaveStart = 0;
+  private pressure = wavePressure(1, 0, 0);
+  private finalBossPhase = 0;
+  private finalBossChain = 0;
+  private bossRoute: { x: number; y: number }[] = [];
+  private routeClock = 0;
+  private routeGoal = { x: 0, y: 0 };
+  orbitalCharge = 0;
+  orbitalUsed = false;
+  orbitalRing = 0;
   private surgeDone = false;
   private spawnedThisWave = 0;
   private carrierReinforcements = 0;
   private checkpoint: RunCheckpoint | null = null;
+  private waveRng = new SeededRng(1);
+  private shopRng = new SeededRng(1);
+  nextWaveScreechBuff = 0;
+  private waveScreechBoost = 0;
+  foundryGates: MapGate[] = [];
+  foundryVents: ArenaVent[] = [];
+  labQuarantines: LabQuarantine[] = [];
   shieldT = 0;
   powerDmgT = 0; powerRateT = 0; powerSpeedT = 0;
   vacuumT = 0; doublerT = 0;
@@ -261,8 +315,11 @@ export class Game {
   usingSecondary = false;
   upgrades: Record<string, number> = {};
   perks = new Set<string>();
+  activePacts = new Set<string>();
   perkChoices: PerkDef[] = [];
   shopOffers: UpgradeDef[] = [];
+  pactOffers: TacticalPact[] = [];
+  pactTaken = false;
   reduceMotion = storage.get<boolean>("blockz2.reduceMotion", false);
   hudPrefs: HudPrefs = readHudPrefs();
   introSeen = false;
@@ -310,7 +367,7 @@ export class Game {
   }));
   bullets: Bullet[] = makePool(240, () => ({
     alive: false, x: 0, y: 0, originX: 0, originY: 0, vx: 0, vy: 0, dmg: 0, pierce: 0, aoe: 0, kb: 0,
-    color: "#fff", tracer: "#fff", life: 0, lob: false, curve: 0, chill: false, hit: new Set(),
+    color: "#fff", tracer: "#fff", life: 0, lob: false, curve: 0, chill: false, ricochet: 0, vortex: false, hit: new Set(),
   }));
   ebullets: EBullet[] = makePool(140, () => ({
     alive: false, x: 0, y: 0, vx: 0, vy: 0, dmg: 0, life: 0,
@@ -375,12 +432,18 @@ export class Game {
     this.tutorialSeen = !!d.tutorialSeen;
     this.profileName = p.name;
     this.profileColor = p.color;
+    this.clearedCampaignMaps = Number.isInteger(d.clearedCampaignMaps) ? Math.min(3, Math.max(0, d.clearedCampaignMaps!)) : 0;
+    this.bankedEconomy = null;
+    this.campaignWon = false;
     this.checkpoint = this.profiles.readCheckpoint(p.id);
+    this.selectedCampaignMap = this.checkpointMap() || this.maxCampaignMap();
+    this.campaignMap = this.selectedCampaignMap;
   }
 
   save(): void {
     const p = this.profiles.current;
     if (!p) return;
+    if (this.state === "perk" || this.state === "shop") this.captureCheckpoint(this.wave + 1);
     const d: ProfileSave = {
       coins: this.wallet.coins,
       gems: this.wallet.gems,
@@ -397,15 +460,18 @@ export class Game {
       runs: 0,
       introSeen: this.introSeen,
       tutorialSeen: this.tutorialSeen,
+      clearedCampaignMaps: this.clearedCampaignMaps,
+      campaignCheckpoint: this.checkpoint,
+      ...(this.bankedEconomy ?? {}),
     };
     this.profiles.writeSave(p.id, d);
   }
 
   switchProfile(id: string): void {
     this.profiles.switchTo(id);
+    this.state = "title";
     this.loadProfile();
     this.save();
-    this.state = "title";
     this.audio.sfx("ui");
   }
 
@@ -425,8 +491,9 @@ export class Game {
 
   buyTalent(def: TalentDef): boolean {
     const lvl = this.talentLevel(def.id);
-    if (lvl >= def.max || this.talentPoints < 1) return false;
+    if (lvl >= def.max || this.talentPoints < 1 || (this.bankedEconomy && this.bankedEconomy.talentPoints < 1)) return false;
     this.talentPoints--;
+    if (this.bankedEconomy) this.bankedEconomy.talentPoints--;
     this.talents[def.id] = lvl + 1;
     this.audio.sfx("talent");
     this.save();
@@ -539,37 +606,57 @@ export class Game {
     return slot.ammo <= Math.max(1, Math.ceil(slot.def.magSize * 0.25));
   }
 
+  private pactMul(key: "dmgMul" | "rateMul" | "speedMul" | "bossDmgMul" | "coinMul" | "dashCdMul" | "magMul" | "healMul" | "medkitDropMul" | "enemyDmgMul" | "enemySpeedMul" | "enemyHpMul" | "specialDmgMul"): number {
+    let mul = 1;
+    for (const id of this.activePacts) {
+      const p = TACTICAL_PACTS.find(x => x.id === id);
+      if (p && typeof p[key] === "number") mul *= p[key]!;
+    }
+    return mul;
+  }
+  private pactSum(key: "extraPierce" | "extraProj" | "critBonus" | "armorBonus" | "eliteBonus"): number {
+    let sum = 0;
+    for (const id of this.activePacts) {
+      const p = TACTICAL_PACTS.find(x => x.id === id);
+      if (p && typeof p[key] === "number") sum += p[key]!;
+    }
+    return sum;
+  }
+  magSizeFor(def: WeaponDef): number {
+    return Math.max(1, Math.round(def.magSize * this.pactMul("magMul")));
+  }
+
   dmgMul(): number {
     return (1 + 0.15 * (this.upgrades["dmg"] ?? 0) + 0.04 * this.talentLevel("t_dmg")) *
-      (this.powerDmgT > 0 ? 1.5 : 1);
+      (this.powerDmgT > 0 ? 1.5 : 1) * this.pactMul("dmgMul");
   }
   rateMul(): number {
     const ovc = this.isOverclockActive() ? 1 + 0.30 * (this.upgrades["overclock"] ?? 0) : 1;
     return (1 + 0.12 * (this.upgrades["rate"] ?? 0) + 0.03 * this.talentLevel("t_rate")) *
-      (this.powerRateT > 0 ? 1.5 : 1) * ovc;
+      (this.powerRateT > 0 ? 1.5 : 1) * ovc * this.pactMul("rateMul");
   }
   speedMul(): number {
     return (1 + 0.08 * (this.upgrades["speed"] ?? 0)) * (this.powerSpeedT > 0 ? 1.4 : 1) *
-      (this.perks.has("feet") ? 1.1 : 1);
+      (this.perks.has("feet") ? 1.1 : 1) * this.pactMul("speedMul");
   }
   magnetR(): number {
     return MAGNET_BASE * (1 + 0.4 * (this.upgrades["magnet"] ?? 0)) *
       (this.perks.has("greed") ? 1.6 : 1);
   }
   extraProjectiles(): number {
-    return this.upgrades["multi"] ?? 0;
+    return (this.upgrades["multi"] ?? 0) + this.pactSum("extraProj");
   }
   extraPierce(): number {
-    return this.upgrades["pierce"] ?? 0;
+    return (this.upgrades["pierce"] ?? 0) + this.pactSum("extraPierce");
   }
   critChance(): number {
     const ovc = this.isOverclockActive() ? 0.20 * (this.upgrades["overclock"] ?? 0) : 0;
-    return Math.min(0.8, 0.07 * (this.upgrades["crit"] ?? 0) + 0.02 * this.talentLevel("t_crit") +
-      (this.char.passive === "crit" ? 0.1 : 0) + ovc);
+    return Math.min(0.85, 0.07 * (this.upgrades["crit"] ?? 0) + 0.02 * this.talentLevel("t_crit") +
+      (this.char.passive === "crit" ? 0.1 : 0) + ovc + this.pactSum("critBonus"));
   }
   armor(): number {
-    return Math.min(0.5, 0.02 * this.talentLevel("t_armor") +
-      (this.char.passive === "armor" ? 0.1 : 0) + (this.perks.has("tough") ? 0.1 : 0));
+    return Math.min(0.55, 0.02 * this.talentLevel("t_armor") +
+      (this.char.passive === "armor" ? 0.1 : 0) + (this.perks.has("tough") ? 0.1 : 0) + this.pactSum("armorBonus"));
   }
   regenRate(): number {
     return 0.35 * (this.upgrades["regen"] ?? 0) + 0.12 * this.talentLevel("t_regen") +
@@ -578,38 +665,102 @@ export class Game {
   coinMul(): number {
     return (1 + 0.08 * this.talentLevel("t_coin")) *
       (this.char.passive === "coin" ? 1.1 : 1) *
-      (this.perks.has("merchant") ? 1.25 : 1) * (this.doublerT > 0 ? 2 : 1);
+      (this.perks.has("merchant") ? 1.25 : 1) * (this.doublerT > 0 ? 2 : 1) * this.pactMul("coinMul");
   }
   xpMul(): number {
     return 1 + 0.1 * this.talentLevel("t_xp");
   }
   dashCdMax(): number {
-    return Math.max(0.7, this.char.dashCd *
+    return Math.max(0.65, this.char.dashCd *
       (1 - 0.04 * this.talentLevel("t_dash")) *
       (this.char.passive === "volt" ? 0.8 : 1) *
-      (1 - 0.1 * (this.upgrades["dash"] ?? 0)));
+      (1 - 0.1 * (this.upgrades["dash"] ?? 0)) * this.pactMul("dashCdMul"));
   }
   activeSlot(): WeaponSlot | null {
     return this.usingSecondary && this.secondary ? this.secondary : this.primary;
   }
 
+  computeBuildPower(): number {
+    const w = this.primary?.def ?? WEAPONS[0];
+    const starterDps = 13 * 3.6;
+    const wDps = w.damage * w.fireRate * (1 + Math.max(0, w.projectiles - 1) * 0.55) *
+      (1 + Math.min(3, w.pierce) * 0.2 + (w.aoe > 0 ? 0.45 : 0) + (w.special !== "none" ? 0.28 : 0));
+    const weaponTier = Math.max(0, Math.min(0.42, (wDps / starterDps - 1) / 3.4));
+    const statPower = (this.dmgMul() - 1) * 0.25 + (this.rateMul() - 1) * 0.28 +
+      this.critChance() * 0.25 + this.extraPierce() * 0.06 + this.extraProjectiles() * 0.11;
+    const modIds = [
+      "overclock", "tesla_coil", "frost_nova", "shatter_crowd",
+      "tempo_shot", "crit_echo", "dash_nova", "close_quarters", "chain_mark", "chain_arc", "shrapnel",
+    ];
+    let modLevels = 0;
+    for (const id of modIds) modLevels += this.upgrades[id] ?? 0;
+    let synergies = 0;
+    for (const u of UPGRADES) {
+      if ((this.upgrades[u.id] ?? 0) > 0 && u.synergyRequires?.some(r => (this.upgrades[r] ?? 0) > 0)) synergies++;
+    }
+    const modPower = Math.min(0.36, modLevels * 0.042 + synergies * 0.05);
+    const perkPactPower = Math.min(0.22, this.perks.size * 0.025 + this.activePacts.size * 0.045);
+    const hpRatio = this.hp / Math.max(1, this.maxHp);
+    const relief = hpRatio < 0.4 ? -0.10 : 0;
+    const rawPower = Math.max(0, Math.min(1, weaponTier + statPower + modPower + perkPactPower));
+    return Math.max(0, rawPower + relief);
+  }
+
+  activeObstacles(): Array<{ x: number; y: number; w: number; h: number }> {
+    if (this.obstacles.length === 0) return this.obstacles;
+    const closed: Array<{ x: number; y: number; w: number; h: number }> = [];
+    for (const g of this.foundryGates) if (g.state === "closed") closed.push(g);
+    return closed.length > 0 ? [...this.obstacles, ...closed] : this.obstacles;
+  }
+
   // ------------------------------------------------------------ run lifecycle
 
+  maxCampaignMap(): number { return Math.min(CAMPAIGN_MAPS.length, this.clearedCampaignMaps + 1); }
+  completedCampaignMaps(): number { return this.clearedCampaignMaps; }
+  selectCampaignMap(id: number): boolean {
+    if (!Number.isInteger(id) || id < 1 || id > this.maxCampaignMap()) return false;
+    this.selectedCampaignMap = id;
+    return true;
+  }
+  checkpointWave(): number { return this.checkpoint?.wave ?? 0; }
+  checkpointMap(): number { return this.checkpoint ? this.checkpoint.campaignMap ?? 1 : 0; }
+
+  checkpointIntermission(): "perk" | "shop" | null {
+    return this.checkpoint?.intermission?.state ?? null;
+  }
+
+  requestStartRun(): void {
+    if (this.checkpoint) {
+      this.focusedBtnIdx = -1;
+      this.buttons = [];
+      this.state = "confirmRestart";
+    } else this.startRun();
+  }
+
+  private restoreBankedEconomy(): void {
+    if (!this.bankedEconomy) return;
+    const c = this.bankedEconomy;
+    this.wallet.coins = c.coins; this.wallet.gems = c.gems;
+    this.level = c.level; this.xp = c.xp; this.talentPoints = c.talentPoints;
+    this.totalKills = c.totalKills;
+    this.bankedEconomy = null;
+  }
+
   startRun(): void {
-    this.setCheckpoint(null);
+    this.restoreBankedEconomy();
+    this.campaignMap = Number.isInteger(this.selectedCampaignMap) && this.selectedCampaignMap >= 1 && this.selectedCampaignMap <= this.maxCampaignMap() ? this.selectedCampaignMap : 1;
     this.runSeed = (Math.random() * 0x7fffffff) | 0;
     this.resetRun(this.selectedChar, this.selectedWeapon);
     this.nextWave();
   }
 
-  checkpointWave(): number { return this.checkpoint?.wave ?? 0; }
-
   resumeRun(): boolean {
     const c = this.checkpoint;
-    if (!c || !["title", "select", "gameover"].includes(this.state)) return false;
-    // One restart per checkpoint. Persistent currency/XP stays on the profile;
-    // playing a checkpoint again cannot repeatedly replay its reward.
-    this.setCheckpoint(null);
+    const campaignMap = this.checkpointMap();
+    if (!c || campaignMap > this.maxCampaignMap() || !["title", "select", "gameover"].includes(this.state)) return false;
+    this.restoreBankedEconomy();
+    this.campaignMap = campaignMap;
+    this.selectedCampaignMap = campaignMap;
     this.runSeed = c.seed;
     this.resetRun(c.charId, c.weaponId);
     this.wave = c.wave - 1;
@@ -618,36 +769,89 @@ export class Game {
     const valid = UPGRADES.filter(u => Number.isInteger(c.upgrades[u.id]) && c.upgrades[u.id] >= 0);
     this.upgrades = Object.fromEntries(valid.map(u => [u.id, Math.min(u.max, c.upgrades[u.id])]));
     this.perks = new Set(c.perks.filter(id => PERKS.some(p => p.id === id)));
+    this.activePacts = new Set((c.activePacts ?? []).filter(id => TACTICAL_PACTS.some(p => p.id === id)));
+    this.nextWaveScreechBuff = typeof c.nextWaveScreechBuff === "number" && Number.isFinite(c.nextWaveScreechBuff)
+      ? Math.max(0, Math.min(4, Math.floor(c.nextWaveScreechBuff))) : 0;
+    if (this.primary && typeof c.primaryAmmo === "number" && Number.isFinite(c.primaryAmmo)) {
+      this.primary.ammo = Math.min(this.magSizeFor(this.primary.def), Math.max(0, Math.floor(c.primaryAmmo)));
+    }
     const secondary = WEAPONS.find(w => w.id === c.secondaryId);
     if (secondary && c.secondaryAmmo > 0) {
       this.secondary = this.makeSlot(secondary, true);
-      this.secondary.ammo = Math.min(secondary.magSize, c.secondaryAmmo);
+      this.secondary.ammo = Math.min(this.magSizeFor(secondary), c.secondaryAmmo);
       this.usingSecondary = !!c.secondarySelected;
     }
+    if (typeof c.x === "number" && Number.isFinite(c.x)) this.px = Math.max(30, Math.min(ARENA_W - 30, c.x));
+    if (typeof c.y === "number" && Number.isFinite(c.y)) this.py = Math.max(30, Math.min(ARENA_H - 30, c.y));
+    this.targetGridPower = c.powerRoute === "safe" ? 0.58 : c.powerRoute === "risky" ? 0.80 : 0.08;
+    this.gridPower = this.targetGridPower;
+    this.bestCombo = typeof c.bestCombo === "number" && Number.isFinite(c.bestCombo) ? Math.max(0, c.bestCombo) : 0;
     this.powerRoute = c.powerRoute === "safe" || c.powerRoute === "risky" ? c.powerRoute : "none";
-    this.nextWave();
+    this.mastery = typeof c.mastery === "number" && Number.isFinite(c.mastery) ? Math.min(1, Math.max(0, c.mastery)) : 0;
+    this.orbitalCharge = typeof c.orbitalCharge === "number" && Number.isFinite(c.orbitalCharge) ?
+      Math.min(ORBITAL_KILLS, Math.max(0, Math.floor(c.orbitalCharge))) : 0;
+    const between = c.version === 2 ? c.intermission : undefined;
+    if (between && this.wave >= 1 && (between.state === "perk" || between.state === "shop")) {
+      this.shopRng.seed(
+        typeof between.rngState === "number" && Number.isFinite(between.rngState)
+          ? between.rngState
+          : hashInts(this.runSeed, this.campaignMap, this.wave, 0x5599),
+      );
+      if (typeof between.rngState === "number" && Number.isFinite(between.rngState)) {
+        this.shopRng.state = (between.rngState >>> 0) || 1;
+      }
+      const offerIds = Array.isArray(between.offerIds) ? between.offerIds.slice(0, 3) : [];
+      this.shopOffers = offerIds.flatMap(id => UPGRADES.filter(u => u.id === id));
+      if (!this.shopOffers.length) this.generateShopOffers();
+      const perkIds = Array.isArray(between.perkIds) ? between.perkIds.slice(0, 3) : [];
+      this.perkChoices = perkIds.flatMap(id => PERKS.filter(p => p.id === id && !this.perks.has(id)));
+      const sane = (n: number) => Number.isInteger(n) ? Math.min(1000, Math.max(0, n)) : 0;
+      this.shopRerolls = sane(between.rerolls);
+      this.healsBought = sane(between.heals); this.cratesBought = sane(between.crates);
+      this.shopTradeDone = between.weaponTrade === true;
+      this.pactTaken = between.pactTaken === true;
+      const pactIds = Array.isArray(between.pactIds) ? between.pactIds.slice(0, 2) : null;
+      this.pactOffers = pactIds
+        ? pactIds.flatMap(id => TACTICAL_PACTS.filter(p => p.id === id && !this.activePacts.has(id)))
+        : drawPactOffers(this.activePacts, this.wave, this.shopRng);
+      this.state = between.state === "perk" && this.perkChoices.length ? "perk" : "shop";
+      this.save();
+    } else {
+      this.nextWave(typeof c.waveRngState === "number" && Number.isFinite(c.waveRngState) ? c.waveRngState : undefined);
+    }
     return true;
   }
 
   private setCheckpoint(value: RunCheckpoint | null): void {
     this.checkpoint = value;
-    if (this.profiles.current) this.profiles.writeCheckpoint(this.profiles.current.id, value);
   }
 
-  private saveCheckpoint(): void {
-    if (!this.primary || !isBossWave(this.wave) || this.hp <= 0) return;
+  private captureCheckpoint(wave: number): void {
+    if (!this.primary || wave < 1 || wave > CAMPAIGN_WAVES || this.hp <= 0) return;
     this.setCheckpoint({
-      version: 1, wave: this.wave + 1, seed: this.runSeed,
-      charId: this.char.id, weaponId: this.primary.def.id,
+      version: 2, campaignMap: this.campaignMap, wave, seed: this.runSeed,
+      charId: this.char.id, weaponId: this.primary.def.id, primaryAmmo: this.primary.ammo,
       secondaryId: this.secondary?.def.id ?? null,
       secondaryAmmo: this.secondary?.ammo ?? 0, secondarySelected: this.usingSecondary,
       hp: this.hp, maxHp: this.maxHp, score: this.score, kills: this.kills,
+      x: this.px, y: this.py, bestCombo: this.bestCombo,
       upgrades: { ...this.upgrades }, perks: [...this.perks],
-      powerRoute: this.powerRoute,
+      activePacts: [...this.activePacts],
+      nextWaveScreechBuff: this.nextWaveScreechBuff,
+      waveRngState: this.waveRng.state,
+      powerRoute: this.powerRoute, mastery: this.mastery, orbitalCharge: this.orbitalCharge,
+      ...((this.state === "perk" || this.state === "shop") ? {
+        intermission: {
+          state: this.state, perkIds: this.perkChoices.map(p => p.id), offerIds: this.shopOffers.map(u => u.id),
+          rerolls: this.shopRerolls, heals: this.healsBought, crates: this.cratesBought, weaponTrade: this.shopTradeDone,
+          pactIds: this.pactOffers.map(p => p.id), pactTaken: this.pactTaken, rngState: this.shopRng.state,
+        },
+      } : {}),
     });
   }
 
   private resetRun(charId: string, weaponId: string): void {
+    this.campaignWon = false;
     this.char = CHARACTERS.find((c) => c.id === charId) ?? CHARACTERS[0];
     const wdef = WEAPONS.find((w) => w.id === weaponId) ?? WEAPONS[0];
     this.px = ARENA_W / 2; this.py = ARENA_H / 2;
@@ -662,6 +866,7 @@ export class Game {
     this.gridConduitAngle = 0;
     this.shieldT = 0; this.powerDmgT = 0; this.powerRateT = 0; this.powerSpeedT = 0;
     this.vacuumT = 0; this.doublerT = 0; this.nukeFlash = 0;
+    this.activePacts.clear();
     this.primary = this.makeSlot(wdef, false);
     this.secondary = null;
     this.usingSecondary = false;
@@ -669,12 +874,19 @@ export class Game {
     this.perks.clear();
     this.perkChoices = [];
     this.shopOffers = [];
+    this.pactOffers = [];
+    this.pactTaken = false;
+    this.nextWaveScreechBuff = 0;
     this.shopRerolls = 0;
     this.coilT = 0;
     this.critEchoCd = 0;
     this.comboCount = 0;
     this.comboTimer = 0;
     this.bestCombo = 0;
+    this.mastery = 0;
+    this.orbitalCharge = 0;
+    this.orbitalUsed = false;
+    this.orbitalRing = 0;
     this.bossDefeated = false;
     this.rushOffer = null;
     this.rushPlanned = false;
@@ -683,17 +895,14 @@ export class Game {
     this.bossIntroT = 0;
     this.storyBanner = null;
     this.introT = this.introSeen ? 0 : 7.2;
-    if (!this.introSeen) {
-      this.introSeen = true;
-      this.save();
-    }
+    if (!this.introSeen) this.introSeen = true;
     this.seenAimHint = this.tutorialSeen;
     this.seenDashHint = this.tutorialSeen;
     this.focusedBtnIdx = -1;
     this.input.clearPointers?.();
     this.wave = 0;
     this.stage = 1;
-    this.map = mapForStage(1);
+    this.map = CAMPAIGN_MAPS[this.campaignMap - 1].arena;
     this.obstacles = this.map.obstacles;
     this.applyMapDecor();
     this.kills = 0;
@@ -705,7 +914,7 @@ export class Game {
     this.clearPools();
     this.prevState = "title";
     this.state = "playing";
-    this.audio.startMusic(1);
+    this.audio.startMusic(1, this.campaignMap - 1);
     this.collideObstaclesPlayer();
   }
 
@@ -731,13 +940,44 @@ export class Game {
   }
 
   private makeSlot(def: WeaponDef, temp: boolean): WeaponSlot {
-    return { def, ammo: def.magSize, fireT: 0, reloadT: 0, temp };
+    return { def, ammo: this.magSizeFor(def), fireT: 0, reloadT: 0, temp };
   }
 
-  private nextWave(): void {
+  private nextWave(restoreRngState?: number): void {
+    if (this.wave >= CAMPAIGN_WAVES) return;
     this.wave++;
-    this.waveEvent = this.eventForWave(this.wave);
-    this.waveEventLabel = EVENT_LABEL[this.waveEvent];
+    this.waveRng.seed(this.runSeed, this.campaignMap, this.wave, 0x7711);
+    if (typeof restoreRngState === "number" && Number.isFinite(restoreRngState)) {
+      this.waveRng.state = (restoreRngState >>> 0) || 1;
+    }
+    this.pactOffers = [];
+    this.pactTaken = false;
+    this.campaignPlan = campaignWave(this.campaignMap - 1, this.wave, this.runSeed);
+    // Expiring effects do not carry across a wave entrance.
+    this.hurt = 0; this.iframes = 0; this.sinceHurt = 0; this.regenAcc = 0;
+    this.pvx = 0; this.pvy = 0; this.aim = -Math.PI / 2;
+    this.dashCd = 0; this.dashT = 0; this.dashArmed = 0;
+    this.shieldT = 0; this.powerDmgT = 0; this.powerRateT = 0; this.powerSpeedT = 0;
+    this.vacuumT = 0; this.doublerT = 0; this.nukeFlash = 0; this.orbitalRing = 0;
+    this.coilT = 0; this.critEchoCd = 0; this.comboCount = 0; this.comboTimer = 0;
+    for (const weapon of [this.primary, this.secondary]) if (weapon) { weapon.fireT = 0; weapon.reloadT = 0; }
+    this.killsAtWaveStart = this.kills;
+    this.orbitalUsed = false;
+    this.waveScreechBoost = this.nextWaveScreechBuff;
+    this.nextWaveScreechBuff = 0;
+    const build = this.computeBuildPower();
+    this.pressure = wavePressure(this.campaignPlan.threatWave, this.mastery, build);
+    if (this.waveScreechBoost > 0) {
+      this.pressure = {
+        ...this.pressure,
+        reserves: this.pressure.reserves + this.waveScreechBoost * 9,
+        interval: Math.max(0.55, this.pressure.interval * (1 - this.waveScreechBoost * 0.06)),
+        specialistWeight: this.pressure.specialistWeight + this.waveScreechBoost * 0.45,
+      };
+    }
+    this.waveEvent = this.campaignPlan.event.kind;
+    this.waveEventLabel = this.campaignPlan.event.label;
+    this.waveEventDescription = this.campaignPlan.event.desc;
     this.fieldObjective = null;
     this.rushOffer = null;
     this.fieldPlan = fieldSchedule(this.runSeed, this.wave);
@@ -750,45 +990,60 @@ export class Game {
     this.spawnedThisWave = 0;
     this.carrierReinforcements = carrierBudget(this.wave);
     const newStage = stageForWave(this.wave);
-    if (newStage !== this.stage) {
-      this.stage = newStage;
-      this.map = mapForStage(this.stage);
-      this.obstacles = this.map.obstacles;
+    const oldMap = this.map;
+    this.stage = newStage;
+    this.map = this.campaignPlan.map;
+    this.obstacles = this.map.obstacles;
+    this.initSectorMechanics();
+    if (oldMap.id !== this.map.id) {
       this.applyMapDecor();
       this.stageBannerT = 3.2;
-      this.px = ARENA_W / 2; this.py = ARENA_H / 2;
-      this.collideObstaclesPlayer();
       this.audio.sfx("wave");
     }
-    this.zombiesLeft = isBossWave(this.wave) ? Math.round(waveSize(this.wave) * 0.46) :
-      Math.round(waveSize(this.wave) * (this.waveEvent === "rush" ? 1.10 : 1));
+    this.collideObstaclesPlayer();
+    this.updateCamera(1);
+    this.bossRef = null;
+    this.bossAlive = false;
+    this.bossDefeated = false;
+    this.zombiesLeft = isBossWave(this.wave) ? Math.round((waveSize(this.campaignPlan.threatWave) + this.pressure.reserves * 0.48) * 0.46) :
+      Math.round((waveSize(this.campaignPlan.threatWave) + this.pressure.reserves) * this.campaignPlan.event.density);
     this.spawnT = 0.76;
     this.resetCrateCost();
     this.waveBannerT = 2.4;
     this.storyBanner = null;
-    if (this.wave === 1) {
-      // Moment 1: entry into the blackout industrial district
-      this.setStoryBanner("اتصال رادیویی کنترل", "خاموشی کامل — رلهٔ بخش صنعتی را پیدا کن تا شهر روشن شود.", "#2ee6d6", 4.6);
+    if (this.waveScreechBoost > 0) {
+      this.setStoryBanner(
+        `هشدار جیغ تقویت ×${this.waveScreechBoost}`,
+        "فریاد موج قبل گلهٔ متخصص بیشتری به این نبرد کشاند!",
+        "#e14dff",
+        4.2,
+      );
+    } else if (this.wave === 1) {
+      const msg = this.map.id === "foundry"
+        ? "دروازه‌های حرارتی و دریچه‌های مذاب زمان‌بندی دارند — از مسیر باز رد شو."
+        : this.map.id === "lab"
+        ? "ناحیه‌های قرنطینه جابه‌جا می‌شوند و دیوارهای آزمایشگاه مسیر را عوض می‌کنند."
+        : "خاموشی کامل — رلهٔ بخش صنعتی را پیدا کن تا شهر روشن شود.";
+      this.setStoryBanner("اتصال رادیویی کنترل", msg, CAMPAIGN_MAPS[this.campaignMap - 1].accent, 4.6);
     }
     if (isBossWave(this.wave)) {
       this.spawnBoss();
       this.bossIntroT = 2.5;
-      this.setStoryBanner("هشدار: شبح شبکه وارد شد!", "شبح از خطوط برق به این بخش رسید — قبل از حملهٔ قرمز جاخالی بده.", "#ff3b4e", 4.4);
+      const boss = this.campaignPlan.boss ?? bossForWave(this.wave);
+      if (boss) this.setStoryBanner("هشدار: " + boss.faName, boss.desc, boss.colors.glow, 4.4);
       this.audio.sfx("boss");
       this.audio.sfx("alert");
-      this.audio.startMusic(2);
+      this.audio.startMusic(2, this.campaignMap - 1);
     } else {
       this.audio.sfx("wave");
-      this.audio.startMusic(1);
+      this.audio.startMusic(1, this.campaignMap - 1);
     }
-  }
-
-  private eventForWave(wave: number): WaveEvent {
-    if (wave < 3 || isBossWave(wave)) return "normal";
-    if (wave === 3) return "rush";
-    const x = Math.imul(this.runSeed ^ Math.imul(wave, 0x45d9f3b), 0x45d9f3b);
-    const y = ((x >>> 16) ^ x) >>> 0;
-    return (["normal", "rush", "flank", "bounty", "toxic"] as const)[y % 5];
+    this.captureCheckpoint(this.wave);
+    this.bankedEconomy = {
+      coins: this.wallet.coins, gems: this.wallet.gems, level: this.level, xp: this.xp,
+      talentPoints: this.talentPoints, totalKills: this.totalKills,
+    };
+    this.save();
   }
 
   // ------------------------------------------------------------ update
@@ -831,7 +1086,7 @@ export class Game {
         if (this.input.consume("Space") || this.input.consume("Enter")) { this.audio.sfx("ui"); this.state = "select"; }
         break;
       case "select":
-        if (this.input.consume("Space") || this.input.consume("Enter")) this.startRun();
+        if (this.input.consume("Space") || this.input.consume("Enter")) this.requestStartRun();
         break;
       case "profileNew": this.updateProfileNew(); break;
       case "paused": if (this.input.consume("Space")) this.togglePause(); break;
@@ -882,6 +1137,9 @@ export class Game {
     } else if (this.state === "talents" && this.prevState === "paused") {
       this.audio.sfx("ui");
       this.state = "paused";
+    } else if (this.state === "confirmRestart") {
+      this.focusedBtnIdx = -1;
+      this.state = "select";
     } else if (this.state === "arsenal" || this.state === "select" || this.state === "talents") {
       this.audio.sfx("ui");
       this.state = "title";
@@ -894,15 +1152,12 @@ export class Game {
   }
 
   togglePause(): void {
+    if (this.state !== "playing" && this.state !== "paused") return;
     this.input.clearPointers?.();
-    if (this.state === "playing") {
-      this.prevState = this.state;
-      this.state = "paused";
-      this.audio.sfx("ui");
-    } else if (this.state === "paused") {
-      this.state = this.prevState;
-      this.audio.sfx("ui");
-    }
+    this.focusedBtnIdx = -1;
+    // prevState is a submenu return address (settings/talents), not a live-run state.
+    this.state = this.state === "paused" ? "playing" : "paused";
+    this.audio.sfx("ui");
   }
 
   private updatePlaying(dt: number): void {
@@ -955,7 +1210,7 @@ export class Game {
         const active = this.activeSlot();
         if (active && !active.temp) {
           active.reloadT = 0;
-          active.ammo = Math.min(active.def.magSize, active.ammo + 2 * novaLvl);
+          active.ammo = Math.min(this.magSizeFor(active.def), active.ammo + 2 * novaLvl);
         }
         for (let i = 0; i < 14; i++) this.spawnParticle(this.px, this.py - 10, "#e5b3ff", 4, 210, 0.35);
         this.addText(this.px, this.py - 44, "موجِ دَش!", "#e5b3ff");
@@ -1007,6 +1262,8 @@ export class Game {
       this.aim = Math.atan2(wy - this.py, wx - this.px);
     }
 
+    if (inp.consume("KeyE")) this.activateOrbital();
+
     // --- firing
     const wantFire = inp.mouseDown || inp.aim.active;
     const slot = this.activeSlot();
@@ -1015,7 +1272,7 @@ export class Game {
       if (slot.reloadT > 0) {
         slot.reloadT -= dt;
         if (slot.reloadT <= 0) {
-          slot.ammo = slot.def.magSize;
+          slot.ammo = this.magSizeFor(slot.def);
           this.audio.sfx("reload");
         }
       } else if (wantFire && slot.fireT <= 0) {
@@ -1025,7 +1282,7 @@ export class Game {
           this.fire(slot);
         }
       }
-      if (inp.consume("KeyR") && !slot.temp && slot.reloadT <= 0 && slot.ammo < slot.def.magSize) this.startReload(slot);
+      if (inp.consume("KeyR") && !slot.temp && slot.reloadT <= 0 && slot.ammo < this.magSizeFor(slot.def)) this.startReload(slot);
       if (slot.temp && slot.ammo <= 0 && slot.reloadT <= 0) {
         if (slot === this.secondary) { this.secondary = null; this.usingSecondary = false; }
         else this.primary = null;
@@ -1047,7 +1304,8 @@ export class Game {
     this.powerSpeedT -= dt;
     this.vacuumT -= dt;
     this.doublerT -= dt;
-    this.nukeFlash = Math.max(0, this.nukeFlash - dt * 1.4);
+    this.nukeFlash = Math.max(0, this.nukeFlash - dt * 1.8);
+    this.orbitalRing = Math.max(0, this.orbitalRing - dt * 1.35);
     this.shakeT = Math.max(0, this.shakeT - dt);
     if (this.waveBannerT > 0) this.waveBannerT -= dt;
     if (this.stageBannerT > 0) this.stageBannerT -= dt;
@@ -1093,8 +1351,8 @@ export class Game {
       }
     }
 
-    // --- regen
-    const regen = this.sinceHurt >= 6 ? this.regenRate() : 0;
+    // --- regen (rebalanced at higher wave pressure)
+    const regen = this.sinceHurt >= 6 ? this.regenRate() * (1 - 0.55 * this.pressure.intensity) : 0;
     if (regen > 0 && this.hp < this.maxHp) {
       this.regenAcc += regen * dt;
       if (this.regenAcc >= 1) {
@@ -1122,16 +1380,18 @@ export class Game {
           this.audio.sfx("wave");
           this.addText(this.px, this.py - 52, "فشار نهایی!", "#ffa483");
         }
-        const surge = this.waveEvent === "rush" || this.surgeRemaining > 0;
-        const pack = reservePerPack(this.zombiesLeft, live, Math.random(), surge);
+        const surge = this.waveEvent === "rush" || this.surgeRemaining > 0 ||
+          (this.wave >= 18 && this.pressure.intensity > 0.18 && this.spawnedThisWave % 12 < 5);
+        const pack = reservePerPack(this.zombiesLeft, live, this.waveRng.next(), surge);
         let spawned = 0;
         for (let i = 0; i < pack; i++) if (this.spawnZombie()) spawned++;
         this.zombiesLeft -= spawned;
         const factor = this.surgeRemaining > 0 ? 0.73 : 1;
-        this.spawnT = pack > 0 ? Math.max(0.39, 1.05 - this.wave * 0.041) * (0.82 + Math.random() * 0.35) * factor : 0.26;
+        this.spawnT = pack > 0 ? Math.max(0.39, 1.05 - this.wave * 0.041) * (0.82 + this.waveRng.next() * 0.35) * factor * this.pressure.interval * this.campaignPlan.event.tempo : 0.26;
       }
     }
 
+    this.updateSectorMechanics(dt);
     this.updateZombies(dt);
     this.updateBullets(dt);
     this.updateEBullets(dt);
@@ -1183,7 +1443,7 @@ export class Game {
       if (this.spawnZombie()) spawned++;
     }
     this.audio.sfx("alert");
-    this.audio.startMusic(1.5);
+    this.audio.startMusic(1.5, this.campaignMap - 1);
     this.addText(this.px, this.py - 50, `رویداد هجوم! +${offer.bonusCoins} سکه`, "#ff9f43");
     this.save();
     return spawned >= 0;
@@ -1209,7 +1469,7 @@ export class Game {
           for (let i = 0; i < 2; i++) {
             const gz = obtain(this.zombies);
             if (!gz) break;
-            const ga = Math.random() * Math.PI * 2;
+            const ga = this.waveRng.next() * Math.PI * 2;
             const gx = Math.max(48, Math.min(ARENA_W - 48, at.x + Math.cos(ga) * 190));
             const gy = Math.max(48, Math.min(ARENA_H - 48, at.y + Math.sin(ga) * 190));
             if (Math.hypot(gx - this.px, gy - this.py) < 310 || this.hitObstacle(gx, gy, 24)) { gz.alive = false; continue; }
@@ -1228,7 +1488,7 @@ export class Game {
     if (objective.kind === "relay") {
       const radius = objective.radius + 22;
       for (const z of this.zombies) {
-        if (!z.alive || z.spawnT > 0 || (z.kind === "lurker" && z.mode < 2)) continue;
+        if (!z.alive || z.spawnT > 0 || (campaignRole(z.kind) === "lurker" && z.mode < 2)) continue;
         if (activeNearby < 2 && (z.x - objective.x) ** 2 + (z.y - objective.y) ** 2 < radius * radius) activeNearby++;
         if (objective.alt && altNearby < 2 && (z.x - objective.alt.x) ** 2 + (z.y - objective.alt.y) ** 2 < (objective.alt.radius + 20) ** 2) altNearby++;
         if (activeNearby >= 2 && (!objective.alt || altNearby >= 2)) break;
@@ -1256,7 +1516,7 @@ export class Game {
     this.wallet.coins += coinsAwarded;
     const slot = this.activeSlot();
     if (slot) {
-      slot.ammo = slot.def.magSize;
+      slot.ammo = this.magSizeFor(slot.def);
       slot.reloadT = 0;
     }
     if (objective.kind === "relay") {
@@ -1300,7 +1560,10 @@ export class Game {
   }
 
   private onWaveClear(): void {
+    if (this.state !== "playing" || this.hp <= 0 || this.zombiesLeft !== 0 ||
+        this.zombies.some(z => z.alive) || (this.wave === CAMPAIGN_WAVES && !this.bossDefeated)) return;
     this.input.clearPointers?.();
+    this.bankedEconomy = null;
     if (this.fieldObjective?.state === "active") {
       this.fieldObjective.state = "failed";
       this.fieldObjective.contested = false;
@@ -1310,6 +1573,7 @@ export class Game {
     this.rushPlanned = false;
     this.fieldPlan = null;
     this.surgeRemaining = 0;
+    this.mastery = updateMastery(this.mastery, this.kills - this.killsAtWaveStart, this.waveElapsed, this.hp / this.maxHp);
     const bonus = Math.round((32 + this.wave * 15) * this.coinMul() * (this.waveEvent === "bounty" ? 2 : 1));
     this.wallet.coins += bonus;
     // A shop transition is the last safe moment to bank coins and gems.
@@ -1325,23 +1589,36 @@ export class Game {
     for (const b of this.ebullets) b.alive = false;
     this.score += 100 * this.wave;
     if (this.wave > this.bestWave) this.bestWave = this.wave;
-    this.save();
     this.audio.sfx("win");
-    if (isBossWave(this.wave)) this.saveCheckpoint();
+    if (this.wave === CAMPAIGN_WAVES) {
+      this.campaignWon = true;
+      if (this.campaignMap === this.clearedCampaignMaps + 1) this.clearedCampaignMaps++;
+      this.selectedCampaignMap = Math.min(this.campaignMap + 1, this.maxCampaignMap());
+      this.setCheckpoint(null);
+      this.state = "gameover";
+      this.highScore = Math.max(this.highScore, this.score);
+      this.save();
+      this.audio.startMusic(0);
+      return;
+    }
+    this.shopRng.seed(this.runSeed, this.campaignMap, this.wave, 0x5599);
     this.generateShopOffers();
+    this.pactOffers = drawPactOffers(this.activePacts, this.wave, this.shopRng);
+    this.pactTaken = false;
     // perk choice (owned perks excluded; up to 6 perks per run)
     const available = PERKS.filter((p) => !this.perks.has(p.id));
     if (available.length > 0 && this.perks.size < 6) {
       this.perkChoices = [];
       const pool = [...available];
       while (this.perkChoices.length < 3 && pool.length > 0) {
-        const i = (Math.random() * pool.length) | 0;
+        const i = this.shopRng.int(pool.length);
         this.perkChoices.push(pool.splice(i, 1)[0]);
       }
       this.state = "perk";
     } else {
       this.state = "shop";
     }
+    this.save();
   }
 
   pickPerk(def: PerkDef): void {
@@ -1351,14 +1628,14 @@ export class Game {
     this.perkChoices = [];
     if (this.shopOffers.length === 0) this.generateShopOffers();
     this.state = "shop";
-    if (isBossWave(this.wave)) this.saveCheckpoint();
+    this.save();
   }
 
   closeShop(): void {
     if (this.state !== "shop") return;
     this.input.clearPointers?.();
     this.audio.sfx("ui");
-    if (isBossWave(this.wave)) this.saveCheckpoint();
+    this.bankedEconomy = null;
     this.state = "playing";
     this.nextWave();
   }
@@ -1376,28 +1653,31 @@ export class Game {
     slot.fireT = 1 / (d.fireRate * this.rateMul());
     slot.ammo--;
     const dashBonus = this.dashArmed > 0 ? 1.35 + 0.1 * this.talentLevel("t_dashcast") : 1;
-    const baseDmg = d.damage * this.dmgMul() * dashBonus;
+    const specialBonus = d.special !== "none" ? this.pactMul("specialDmgMul") : 1;
+    const baseDmg = d.damage * this.dmgMul() * dashBonus * specialBonus;
     if (dashBonus > 1) {
       this.dashArmed = 0;
       this.addText(this.px, this.py - 36, "شلیکِ دش", "#bfe5ff");
     }
 
+    if (d.special === "shock") { this.firePulseRam(baseDmg); this.afterShot(slot, d); return; }
     if (d.special === "chain") { this.fireTesla(baseDmg); this.afterShot(slot, d); return; }
     if (d.special === "beam") { this.fireLaser(baseDmg); this.afterShot(slot, d); return; }
 
     const n = d.projectiles + this.extraProjectiles();
-    const volleys = this.perks.has("doubler") && Math.random() < 0.18 ? 2 : 1;
+    const volleys = this.perks.has("doubler") && this.waveRng.chance(0.18) ? 2 : 1;
     const cqcLvl = this.upgrades["close_quarters"] ?? 0;
     const rangeMul = cqcLvl > 0 ? Math.max(0.65, 1 - 0.15 * cqcLvl) : 1;
     for (let v = 0; v < volleys; v++) {
       for (let i = 0; i < n; i++) {
         const b = obtain(this.bullets);
         if (!b) break;
-        const spreadOffset = n > 1 ? (i - (n - 1) / 2) * 0.09 : 0;
-        const a = this.aim + spreadOffset + (Math.random() - 0.5) * d.spread * 2;
-        const mx = this.px + Math.cos(this.aim) * 30;
-        const my = this.py - 14 + Math.sin(this.aim) * 30;
-        b.x = mx; b.y = my;
+        const fan = n > 1 ? ((i / (n - 1)) * 2 - 1) * (d.id === "shotgun" ? 0.38 : 0.14) : 0;
+        const movingSpread = this.moving && ["smg", "minigun"].includes(d.id) ? 1.35 : 0.82;
+        const spread = d.id === "shotgun" ? 0.044 : d.spread * movingSpread;
+        const a = this.aim + fan + (this.waveRng.next() - 0.5) * spread * 2;
+        // Collision starts at the player, while muzzle visuals stay at the gun tip.
+        b.x = this.px; b.y = this.py - 14;
         b.originX = this.px; b.originY = this.py;
         b.vx = Math.cos(a) * d.bulletSpeed;
         b.vy = Math.sin(a) * d.bulletSpeed;
@@ -1410,8 +1690,12 @@ export class Game {
         b.lob = d.special === "lob";
         b.curve = d.special === "curve" ? (i % 2 === 0 ? -1.08 : 1.08) : 0;
         b.chill = d.special === "frost";
+        b.ricochet = d.special === "ricochet" ? 3 : 0;
+        b.vortex = d.special === "vortex";
         b.hit.clear();
-        b.life = (d.special === "flame" ? 0.3 : b.lob ? 1.15 : 1.6) * rangeMul;
+        b.life = (d.special === "flame" ? 0.32 : b.lob ? 0.82 :
+          b.ricochet > 0 ? 1.9 : b.vortex ? 2.1 :
+          d.id === "shotgun" ? 0.45 : d.id === "smg" ? 0.75 : 1.6) * rangeMul;
       }
     }
     if (d.special === "flame") {
@@ -1425,24 +1709,64 @@ export class Game {
   }
 
   private afterShot(slot: WeaponSlot, d: WeaponDef): void {
-    this.shotRecoilT = 1;
+    this.shotRecoilT = (d.id === "shotgun" || d.special === "shock") ? 1.28 : d.id === "railgun" || d.special === "beam" || d.special === "vortex" ? 1.12 :
+      d.fireRate > 8 ? 0.45 : 0.70;
     const mx = this.px + Math.cos(this.aim) * 34;
     const my = this.py - 14 + Math.sin(this.aim) * 34;
-    const particles = d.special === "frost" ? 8 : d.special === "curve" ? 6 : d.projectiles > 3 ? 9 : 3;
-    const radius = d.special === "frost" ? 4 : d.special === "curve" ? 3 : 2;
+    const particles = d.special === "frost" ? 8 : d.special === "curve" || d.special === "ricochet" ? 6 : d.special === "vortex" ? 7 : d.projectiles > 3 ? 9 : 3;
+    const radius = d.special === "frost" || d.special === "vortex" ? 4 : d.special === "curve" ? 3 : 2;
     for (let i = 0; i < particles; i++) this.spawnParticle(mx, my, d.tracer, radius, 85 + d.projectiles * 6, 0.15 + radius * 0.03);
-    this.shake(Math.min(6, 1.5 + d.damage * 0.05));
+    this.shake((d.id === "shotgun" || d.special === "shock") ? 5.3 : d.id === "railgun" || d.special === "beam" ? 4.7 :
+      d.fireRate > 8 ? 0.85 : Math.min(4, 1.2 + d.damage * 0.035));
     this.audio.sfx(
       d.id === "pistol" ? "shoot_pistol" :
       d.id === "shotgun" ? "shoot_shotgun" :
-      d.id === "smg" || d.id === "minigun" ? "shoot_smg" :
-      d.id === "railgun" || d.special === "frost" ? "shoot_railgun" :
+      d.id === "smg" ? "shoot_smg" :
+      d.id === "minigun" ? "shoot_minigun" :
+      d.id === "railgun" ? "shoot_railgun" :
+      d.special === "frost" ? "shoot_frost" :
+      d.special === "curve" ? "shoot_crescent" :
+      d.special === "shock" ? "shoot_pulse_ram" :
+      d.special === "ricochet" ? "shoot_ricochet" :
+      d.special === "vortex" ? "shoot_vortex" :
       d.id === "plasma" ? "shoot_plasma" :
       d.id === "flame" ? "shoot_flame" :
-      d.id === "crossbow" || d.special === "curve" ? "shoot_crossbow" :
+      d.id === "crossbow" ? "shoot_crossbow" :
       d.id === "grenade" ? "shoot_grenade" :
       d.id === "tesla" ? "shoot_tesla" : "shoot_laser",
     );
+  }
+
+  private firePulseRam(dmg: number): void {
+    const radius = 175, opening = 0.63;
+    const origin = { x: this.px, y: this.py - 13 };
+    const obs = this.activeObstacles();
+    for (const z of this.zombies) {
+      if (!z.alive || z.spawnT > 0) continue;
+      const dx = z.x - origin.x, dy = z.y - 12 - origin.y, d = Math.hypot(dx, dy);
+      if (d > radius || Math.abs(angDiff(Math.atan2(dy, dx), this.aim)) > opening ||
+          obs.some(o => rectEntry(origin, { x: z.x, y: z.y - 12 }, o) !== undefined)) continue;
+      const falloff = 1 - 0.42 * (d / radius) ** 2;
+      this.damageZombie(z, dmg * falloff, Math.cos(this.aim) * 365 * falloff, Math.sin(this.aim) * 365 * falloff, this.aim);
+      this.spawnParticle(z.x, z.y - 12, "#ffc4fe", 3, 135, 0.26);
+    }
+    const slices = 8;
+    let prev: { x: number; y: number } | null = null;
+    for (let i = 0; i <= slices; i++) {
+      const a = this.aim + opening * (2 * i / slices - 1);
+      const far = { x: origin.x + Math.cos(a) * radius, y: origin.y + Math.sin(a) * radius };
+      let t = 1;
+      for (const o of obs) t = Math.min(t, rectEntry(origin, far, o) ?? 1);
+      const end = { x: origin.x + (far.x - origin.x) * t, y: origin.y + (far.y - origin.y) * t };
+      if (prev) {
+        const b = obtain(this.beams);
+        if (b) {
+          b.x1 = prev.x; b.y1 = prev.y; b.x2 = end.x; b.y2 = end.y;
+          b.color = "#ffc4fe"; b.life = b.maxLife = 0.16; b.width = 5;
+        }
+      }
+      prev = end;
+    }
   }
 
   /** Tesla: instant chain lightning to nearest zombie in aim cone, chaining to 4 more. */
@@ -1450,11 +1774,13 @@ export class Game {
     const range = 520;
     let first: Zombie | null = null;
     let bestD = range;
+    const obs = this.activeObstacles();
     for (const z of this.zombies) {
       if (!z.alive || z.spawnT > 0) continue;
       const dx = z.x - this.px, dy = z.y - this.py;
       const dist = Math.hypot(dx, dy);
-      if (dist > range || dist < 1) continue;
+      if (dist > range || dist < 1 || obs.some(o =>
+        rectEntry({ x: this.px, y: this.py - 14 }, { x: z.x, y: z.y - 12 }, o) !== undefined)) continue;
       const diff = Math.abs(angDiff(Math.atan2(dy, dx), this.aim));
       if (diff < 0.75 && dist < bestD) { bestD = dist; first = z; }
     }
@@ -1557,7 +1883,11 @@ export class Game {
   }
 
   private isShieldFrontalHit(z: Zombie, hitAngle?: number): boolean {
-    if (z.kind !== "shielder" || hitAngle === undefined) return false;
+    if (hitAngle === undefined) return false;
+    if (z.boss?.id === "city_final" && (z.bossPose === "coil" || z.bossPose === "strike" || (this.finalBossPhase > 0 && z.bossPose === "idle"))) {
+      return Math.cos(hitAngle - (z.angle + Math.PI)) > 0.35;
+    }
+    if (campaignRole(z.kind) !== "shielder") return false;
     return Math.cos(hitAngle - (z.facing + Math.PI)) > 0.28;
   }
 
@@ -1568,13 +1898,15 @@ export class Game {
       this.audio.sfx("empty");
       return;
     }
-    if (z.kind === "lurker" && z.mode === 0) this.wakeLurker(z);
+    if (campaignRole(z.kind) === "lurker" && z.mode === 0) this.wakeLurker(z);
     let final = dmg * (z.wardT > 0 && !z.boss ? 0.72 : 1);
     const shieldBlocked = this.isShieldFrontalHit(z, hitAngle);
     if (shieldBlocked) {
-      final *= 0.40;
+      final *= z.boss?.id === "city_final" ? 0.45 : 0.40;
       for (let i = 0; i < 3; i++) this.spawnParticle(z.x + Math.cos(z.facing) * 16, z.y - 12 + Math.sin(z.facing) * 16, "#ff9f43", 2.5, 130, 0.2);
-      if (Math.random() < 0.45) this.addText(z.x, z.y - z.def.radius * 2 - 14, "سپر!", "#ff9f43");
+      if (this.waveRng.chance(0.45)) this.addText(z.x, z.y - z.def.radius * 2 - 14, z.boss ? "سنگر!" : "سپر!", "#ff9f43");
+    } else if (z.boss?.id === "city_final" && hitAngle !== undefined && Math.cos(hitAngle - z.angle) > 0.35) {
+      final *= 1.15;
     }
     const shatterLvl = this.upgrades["shatter_crowd"] ?? 0;
     if (shatterLvl > 0 && z.chillT > 0) {
@@ -1593,33 +1925,49 @@ export class Game {
       final *= critMul;
       crit = true;
     }
-    if (z.boss && this.perks.has("hunter")) final *= 1.15;
+    if (z.boss) {
+      final *= this.pactMul("bossDmgMul");
+      if (this.perks.has("hunter")) final *= 1.15;
+    }
+    if (z.boss && this.wave >= 20 && z.bossPose !== "recovery") final *= 1 - this.pressure.intensity * 0.30;
     if (z.boss && z.bossPose === "recovery") {
       const riskyOverload = z.boss.id === "gravos" && this.powerRoute === "risky";
       final *= riskyOverload ? 1.45 : z.boss.attack === "charge" ? 1.45 : z.boss.attack === "burst" && z.bossEnraged ? 1.35 : 1.17;
     }
     z.hp -= final;
+    // Screecher war-cry interruption on heavy chunk hit
+    if (z.kind === "screecher" && z.mode === 2 && (final >= z.maxHp * 0.25 || Math.hypot(kbx, kby) >= 120)) {
+      z.mode = 0; z.bs = 0; z.ritualPulse = 0; z.warningT = 0; z.warningRadius = 0;
+      z.shootCd = 4.5;
+      this.addText(z.x, z.y - 38, "فریاد قطع شد!", "#6ee7a0");
+    }
     z.flash = 1;
     if (crit) {
       this.addText(z.x, z.y - z.def.radius * 2 - 22, "بحرانی!", "#ffd24d");
       const echoLvl = this.upgrades["crit_echo"] ?? 0;
       if (echoLvl > 0 && this.critEchoCd <= 0) {
         const slot = this.activeSlot();
-        if (slot && !slot.temp && slot.ammo < slot.def.magSize) slot.ammo++;
+        if (slot && !slot.temp && slot.ammo < this.magSizeFor(slot.def)) slot.ammo++;
         this.critEchoCd = Math.max(0.35, 0.72 - 0.12 * echoLvl);
         this.bumpCombo(1);
         this.addText(z.x, z.y - z.def.radius * 2 - 38, "پژواک +۱", "#ffd24d");
       }
     }
-    const resist = z.kind === "brute" || z.kind === "boss" ? 0.25 : z.kind === "tank" || z.kind === "shielder" ? 0.15 : z.kind === "ghost" ? 0.4 : 1;
+    const resist = campaignRole(z.kind) === "brute" || campaignRole(z.kind) === "boss" ? 0.25 : campaignRole(z.kind) === "tank" || campaignRole(z.kind) === "shielder" ? 0.15 : campaignRole(z.kind) === "ghost" ? 0.4 : 1;
     z.kbx += kbx * resist;
     z.kby += kby * resist;
     this.audio.sfx("zombie_hit");
     if (z.hp <= 0) this.killZombie(z, chainDepth);
   }
 
-  private killZombie(z: Zombie, chainDepth = 0): void {
+  private killZombie(z: Zombie, chainDepth = 0, orbital = false): void {
+    if (!z.alive) return;
     z.alive = false;
+    if (!orbital && !z.boss && this.wave >= ORBITAL_MIN_WAVE && !this.orbitalUsed &&
+        this.orbitalCharge < ORBITAL_KILLS && ++this.orbitalCharge === ORBITAL_KILLS) {
+      this.addText(this.px, this.py - 48, "ضربهٔ مداری آماده!", "#ffd69a");
+      this.audio.sfx("powerup");
+    }
     if (z === this.bossRef) {
       this.bossAlive = false;
       this.bossRef = null;
@@ -1631,10 +1979,13 @@ export class Game {
     this.bumpCombo(1);
     this.score += z.def.score * (z.elite ? 3 : 1);
     this.grantXp(Math.round((z.def.score / 8 + 1) * (z.elite ? 3 : 1) * this.xpMul()));
-    if (this.perks.has("vampire")) this.hp = Math.min(this.maxHp, this.hp + 0.3);
+    if (!orbital && this.perks.has("vampire")) {
+      const vampHeal = Math.max(0.05, 0.22 * (1 - this.pressure.intensity * 0.72));
+      this.hp = Math.min(this.maxHp, this.hp + vampHeal);
+    }
 
     // Crowd synergy: shatter chilled deaths to knock back & chill nearby crowd
-    const shatterLvl = !z.boss ? (this.upgrades["shatter_crowd"] ?? 0) : 0;
+    const shatterLvl = !orbital && !z.boss ? (this.upgrades["shatter_crowd"] ?? 0) : 0;
     if (shatterLvl > 0 && z.chillT > 0) {
       const shR = 125;
       for (const o of this.zombies) {
@@ -1651,7 +2002,7 @@ export class Game {
     }
 
     // Chain synergy: strictly bounded mark burst + chain arc (chainDepth === 0 prevents cascade recursion)
-    if (!z.boss && chainDepth === 0) {
+    if (!orbital && !z.boss && chainDepth === 0) {
       const markLvl = this.upgrades["chain_mark"] ?? 0;
       if (markLvl > 0 && z.markT > 0) {
         const nearby = this.zombies
@@ -1703,10 +2054,10 @@ export class Game {
     }
 
     // shrapnel upgrade: burst cutting shards outward on non-boss kills
-    const shrapLvl = !z.boss ? (this.upgrades["shrapnel"] ?? 0) : 0;
+    const shrapLvl = !orbital && !z.boss ? (this.upgrades["shrapnel"] ?? 0) : 0;
     if (shrapLvl > 0) {
       const count = 3 + (shrapLvl - 1);
-      const baseA = Math.random() * Math.PI * 2;
+      const baseA = this.waveRng.next() * Math.PI * 2;
       for (let i = 0; i < count; i++) {
         const b = obtain(this.bullets);
         if (!b) break;
@@ -1726,7 +2077,7 @@ export class Game {
     }
     // voxel gibs
     const c = z.def.colors;
-    const gibN = z.boss ? 46 : z.elite ? 22 : 12;
+    const gibN = orbital ? 2 : z.boss ? 46 : z.elite ? 22 : 12;
     for (let i = 0; i < gibN; i++) {
       this.spawnParticle(z.x, z.y, i % 3 === 0 ? c.cloth : i % 2 === 0 ? c.skin : c.skinDark,
         3 + Math.random() * 4, 160 + Math.random() * 160, 0.6 + Math.random() * 0.4, 320);
@@ -1734,34 +2085,36 @@ export class Game {
     if (z.boss) {
       this.dropBossLoot(z);
       this.shake(10);
-      this.audio.startMusic(1);
+      this.audio.startMusic(1, this.campaignMap - 1);
     } else {
       this.dropLoot(z);
     }
-    this.audio.sfx("zombie_die");
+    if (!orbital) this.audio.sfx("zombie_die");
   }
 
   private dropLoot(z: Zombie): void {
     const lucky = this.perks.has("lucky") ? 2 : 1;
     const [cmin, cmax] = z.def.coins;
-    const coins = Math.round((cmin + ((Math.random() * (cmax - cmin + 1)) | 0)) * this.coinMul()) * (z.elite ? 3 : 1);
+    const coins = Math.round((cmin + this.waveRng.int(cmax - cmin + 1)) * this.coinMul()) * (z.elite ? 3 : 1);
     this.dropPickup(z.x, z.y, "coin", Math.max(1, Math.round(coins * 1.35)));
-    if (Math.random() < Math.min(0.9, z.def.gemChance * lucky)) this.dropPickup(z.x, z.y, "gem", z.elite ? 2 : 1);
-    if (Math.random() < 0.025 * lucky) this.dropPickup(z.x, z.y, "medkit", 12);
-    if (Math.random() < 0.13) this.dropPickup(z.x, z.y, "xp", z.elite ? 3 : 1 + ((Math.random() * 2) | 0));
-    if (z.elite) {
-      if (Math.random() < 0.6) this.dropPickup(z.x, z.y, "gem", 1);
-      if (Math.random() < 0.15) this.dropPickup(z.x, z.y, "nuke", 0);
-      if (Math.random() < 0.1) this.dropPickup(z.x, z.y, "doubler", 0);
+    if (this.waveRng.chance(Math.min(0.9, z.def.gemChance * lucky))) this.dropPickup(z.x, z.y, "gem", z.elite ? 2 : 1);
+    if (this.waveRng.chance(0.025 * lucky * (1 - 0.58 * this.pressure.intensity) * this.pactMul("medkitDropMul"))) {
+      this.dropPickup(z.x, z.y, "medkit", 12);
     }
-    if (z.kind === "tank" && Math.random() < 0.25) this.dropPickup(z.x, z.y, "vacuum", 0);
+    if (this.waveRng.chance(0.13)) this.dropPickup(z.x, z.y, "xp", z.elite ? 3 : 1 + this.waveRng.int(2));
+    if (z.elite) {
+      if (this.waveRng.chance(0.6)) this.dropPickup(z.x, z.y, "gem", 1);
+      if (this.wave < ORBITAL_MIN_WAVE && this.waveRng.chance(0.10)) this.dropPickup(z.x, z.y, "nuke", 0);
+      if (this.waveRng.chance(0.1)) this.dropPickup(z.x, z.y, "doubler", 0);
+    }
+    if (campaignRole(z.kind) === "tank" && this.waveRng.chance(0.25)) this.dropPickup(z.x, z.y, "vacuum", 0);
   }
 
   private dropBossLoot(z: Zombie): void {
     const b = z.boss!;
     this.dropPickup(z.x, z.y, "crate", 0);
-    this.dropPickup(z.x + 24, z.y, "nuke", 0);
-    for (let i = 0; i < b.gems; i++) this.dropPickup(z.x + (Math.random() - 0.5) * 60, z.y + (Math.random() - 0.5) * 60, "gem", 1);
+    if (this.wave < ORBITAL_MIN_WAVE) this.dropPickup(z.x + 24, z.y, "nuke", 0);
+    for (let i = 0; i < b.gems; i++) this.dropPickup(z.x + (this.waveRng.next() - 0.5) * 60, z.y + (this.waveRng.next() - 0.5) * 60, "gem", 1);
     const coins = Math.round(b.coins * this.coinMul());
     this.dropPickup(z.x, z.y, "coin", Math.round(coins * 1.4));
   }
@@ -1791,12 +2144,12 @@ export class Game {
 
   private edgeSpawnPos(): { x: number; y: number } {
     for (let tries = 0; tries < 8; tries++) {
-      const side = (Math.random() * 4) | 0;
+      const side = this.waveRng.int(4);
       let x = 0, y = 0;
-      if (side === 0) { x = Math.random() * ARENA_W; y = 40; }
-      else if (side === 1) { x = Math.random() * ARENA_W; y = ARENA_H - 40; }
-      else if (side === 2) { x = 40; y = Math.random() * ARENA_H; }
-      else { x = ARENA_W - 40; y = Math.random() * ARENA_H; }
+      if (side === 0) { x = this.waveRng.next() * ARENA_W; y = 40; }
+      else if (side === 1) { x = this.waveRng.next() * ARENA_W; y = ARENA_H - 40; }
+      else if (side === 2) { x = 40; y = this.waveRng.next() * ARENA_H; }
+      else { x = ARENA_W - 40; y = this.waveRng.next() * ARENA_H; }
       if (Math.hypot(x - this.px, y - this.py) > 490 && !this.hitObstacle(x, y, 35)) return { x, y };
     }
     // Never use a fixed fallback corner next to the player.
@@ -1809,8 +2162,12 @@ export class Game {
     // than spending most of the wave waiting for one far-off edge column.
     const preferred = this.fieldObjective?.state === "active" && this.spawnedThisWave % 4 === 3 ? this.fieldObjective : null;
     for (let i = 0; i < 10; i++) {
-      const degrees = Math.random() * Math.PI * 2;
-      const d = preferred ? 225 + Math.random() * 135 : 365 + Math.random() * 200;
+      const momentum = Math.hypot(this.pvx, this.pvy);
+      const cutoffRatio = this.wave >= 20 ? 2 : 1;
+      const cutoff = !preferred && this.wave >= 13 && momentum > 45 && (this.spawnedThisWave % 5 <= cutoffRatio);
+      const lane = this.spawnedThisWave % 2 ? 1 : -1;
+      const degrees = cutoff ? Math.atan2(this.pvy, this.pvx) + lane * (0.42 + this.waveRng.next() * 0.52) : this.waveRng.next() * Math.PI * 2;
+      const d = preferred ? 225 + this.waveRng.next() * 135 : 375 + this.waveRng.next() * 195;
       const x = (preferred?.x ?? this.px) + Math.cos(degrees) * d;
       const y = (preferred?.y ?? this.py) + Math.sin(degrees) * d;
       if (x < 44 || x > ARENA_W - 44 || y < 44 || y > ARENA_H - 44 ||
@@ -1821,78 +2178,101 @@ export class Game {
   }
 
   private placeZombie(z: Zombie, def: ZombieDef, kind: ZombieKind, x: number, y: number, hpMul: number, speedMul: number): void {
+    for (const b of this.bullets) if (b.alive) b.hit.delete(z);
     z.kind = kind;
     z.def = def;
     z.boss = null;
     z.elite = false;
     z.x = x; z.y = y;
-    z.maxHp = z.hp = def.hp * hpMul;
-    z.speed = def.speed * speedMul * (0.9 + Math.random() * 0.2);
+    z.maxHp = z.hp = def.hp * hpMul * this.pactMul("enemyHpMul");
+    z.speed = def.speed * speedMul * (0.9 + this.waveRng.next() * 0.2) * this.pactMul("enemySpeedMul");
     if (this.char.passive === "evade") z.speed *= 0.94;
-    z.hitCd = 0; z.shootCd = 1 + Math.random();
-    z.flash = 0; z.phase = Math.random() * 6.28;
+    z.hitCd = 0; z.shootCd = kind === "screecher" ? 2.1 + this.waveRng.next() * 1.4 : 1 + this.waveRng.next();
+    z.flash = 0; z.phase = this.waveRng.next() * 6.28;
     z.spawnT = 0.82;
     z.kbx = 0; z.kby = 0;
     z.mode = 0; z.bs = 0; z.angle = 0; z.shieldUp = false; z.fuseT = 0;
-    z.flank = Math.random() < 0.5 ? -1 : 1;
-    z.lane = 24 + Math.random() * 76;
+    z.flank = this.waveRng.chance(0.5) ? -1 : 1;
+    z.lane = 24 + this.waveRng.next() * 76;
     z.chillT = 0; z.warningT = 0; z.warningRange = 0; z.warningRadius = 0;
     z.warningX = x; z.warningY = y; z.warningColor = "#ff8080"; z.nextPattern = 0;
     z.bossPose = "idle"; z.poseT = 0; z.bossEnraged = false; z.bossCycle = 0; z.bossCooldown = 0;
     z.bossSide = 1; z.bossFollowup = false; z.bossTargetDist = 0; z.bossAnchor = null; z.anchorOwner = null;
     z.ritualPulse = 0; z.wardT = 0; z.markT = 0;
     z.facing = Math.atan2(this.py - y, this.px - x);
-    z.minionsLeft = kind === "carrier" ? 2 : kind === "summoner" ? 4 : 0;
+    const role = campaignRole(kind);
+    z.minionsLeft = kind === "brood" ? 3 : role === "carrier" ? 2 : role === "summoner" ? 4 : 0;
     z.bossBurstsLeft = 0; z.bossBeatT = 0; z.bossPhaseAngle = 0;
-    if (kind === "lurker") z.bs = 5.6 + Math.random() * 2.7;
-    if (kind === "stalker") z.bs = 1.1 + Math.random() * 0.6;
-    if (kind === "carrier") z.shootCd = 2.0 + Math.random() * 1.8;
+    if (kind === "lurker") z.bs = 5.6 + this.waveRng.next() * 2.7;
+    if (role === "stalker") z.bs = kind === "hunter" ? 0.65 + this.waveRng.next() * 0.4 : 1.1 + this.waveRng.next() * 0.6;
+    if (role === "carrier") z.shootCd = kind === "brood" ? 1.3 + this.waveRng.next() * 1.2 : 2.0 + this.waveRng.next() * 1.8;
   }
 
   private spawnZombie(): boolean {
     const z = obtain(this.zombies);
     if (!z) return false;
-    const comp = waveComposition(this.wave);
+    const comp = this.campaignPlan.composition;
     let total = 0;
     const weight = (c: { kind: ZombieKind; weight: number }) => {
-      if (this.waveEvent === "rush" && (c.kind === "runner" || c.kind === "crawler")) return c.weight * 2.45;
-      if (this.waveEvent === "flank" && (c.kind === "stalker" || c.kind === "runner")) return c.weight * 2.45;
-      if (this.waveEvent === "toxic" && (c.kind === "spitter" || c.kind === "warden")) return c.weight * 2.9;
+      const role = campaignRole(c.kind);
+      if (this.waveEvent === "rush" && (role === "runner" || role === "crawler")) return c.weight * 2.45;
+      if (this.waveEvent === "flank" && (role === "stalker" || role === "runner")) return c.weight * 2.45;
+      if (this.waveEvent === "toxic" && (role === "spitter" || role === "warden")) return c.weight * 2.9;
+      if (role === "stalker" || role === "shielder" || role === "warden" || role === "lurker")
+        return c.weight * this.pressure.specialistWeight;
       return c.weight;
     };
     for (const c of comp) total += weight(c);
-    let r = Math.random() * total;
+    let r = this.waveRng.next() * total;
     let kind: ZombieKind = "walker";
     for (const c of comp) { r -= weight(c); if (r <= 0) { kind = c.kind; break; } }
+    const featured = comp.find(c => campaignRole(c.kind) !== c.kind && this.wave === Math.max(12, ZOMBIES[c.kind].minWave - (this.campaignMap - 1) * 9));
+    if (featured && this.spawnedThisWave === 0) kind = featured.kind;
     if (this.wave === 2 && this.spawnedThisWave === 1) kind = "lurker";
     if (this.wave === 3 && this.spawnedThisWave === 2) kind = "shielder";
     if (this.wave === 4 && this.spawnedThisWave === 2) kind = "carrier";
-    if (kind === "carrier" && this.zombies.filter(o => o !== z && o.alive && o.kind === "carrier").length >= MAX_ACTIVE_CARRIERS) kind = "walker";
+    if (campaignRole(kind) === "carrier" && this.zombies.filter(o => o !== z && o.alive && campaignRole(o.kind) === "carrier").length >= MAX_ACTIVE_CARRIERS) kind = "walker";
     const def = ZOMBIES[kind];
     const pos = this.ingressSpawnPos();
     this.spawnedThisWave++;
-    const scale = waveScale(this.wave);
+    const scale = waveScale(this.campaignPlan.threatWave);
     this.placeZombie(z, def, kind, pos.x, pos.y, scale.hpMul, scale.speedMul);
+    if (this.pressure.intensity > 0 && (kind === "runner" || kind === "stalker" || kind === "hunter" || kind === "ghost"))
+      z.speed *= 1 + this.pressure.intensity * 0.39;
     // elites: rare, buffed, glowing, better loot
-    if (this.wave >= 7 && kind !== "carrier" && Math.random() < Math.min(0.17, 0.055 + this.wave * 0.0035)) {
+    const eliteChance = Math.min(0.28, 0.055 + this.wave * 0.0035 + this.waveScreechBoost * 0.03 + this.pactSum("eliteBonus"));
+    if (this.wave >= 7 && kind !== "carrier" && this.waveRng.chance(eliteChance)) {
       z.elite = true;
-      z.maxHp = z.hp = z.maxHp * 3.2;
+      z.maxHp = z.hp = z.maxHp * this.pressure.eliteHp;
       z.speed *= 1.08;
     }
     return true;
+  }
+
+  private bossIngress(radius: number): { x: number; y: number } {
+    const start = this.runSeed % 16;
+    for (let i = 0; i < 16; i++) {
+      const a = (start + i * 5) * Math.PI / 8;
+      const d = 540 + (i % 3) * 55;
+      const x = this.px + Math.cos(a) * d, y = this.py + Math.sin(a) * d;
+      if (x >= 55 && x <= ARENA_W - 55 && y >= 55 && y <= ARENA_H - 55 && !this.hitObstacle(x, y, radius + 8)) return { x, y };
+    }
+    return this.edgeSpawnPos();
   }
 
   private spawnBoss(): void {
     const z = obtain(this.zombies);
     if (!z) return;
     const def = ZOMBIES.boss;
-    const boss = bossForWave(this.wave);
-    const tier = this.wave / 5;
-    const pos = this.edgeSpawnPos();
+    const boss = this.campaignPlan.boss ?? bossForWave(this.wave);
+    const tier = Math.max(1, this.campaignPlan.threatWave / 5);
+    const pos = this.bossIngress(boss.radius);
+    this.bossRoute = []; this.routeClock = 0;
+    this.finalBossPhase = 0; this.finalBossChain = 0;
     this.placeZombie(z, def, "boss", pos.x, pos.y, 1, 1);
     z.boss = boss;
     z.def = { ...def, radius: boss.radius, damage: boss.damage, coins: [boss.coins, boss.coins], score: boss.score, colors: boss.colors };
-    z.maxHp = z.hp = boss.hp * (1 + (tier - 1) * 0.55);
+    z.maxHp = z.hp = boss.hp * (1 + 0.48 * Math.min(4, tier - 1) + 2.6 * (1 - Math.exp(-Math.max(0, tier - 5) / 9)));
     z.speed = boss.speed;
     z.spawnT = 1;
     z.shootCd = 2.5;
@@ -1926,22 +2306,28 @@ export class Game {
       const decay = Math.pow(0.001, dt);
       z.kbx *= decay; z.kby *= decay;
 
-      if (z.kind === "shielder") {
+      if (campaignRole(z.kind) === "shielder") {
         const diff = angDiff(Math.atan2(dy, dx), z.facing);
         const maxTurn = 2.4 * dt;
         z.facing += Math.max(-maxTurn, Math.min(maxTurn, diff));
       }
 
       if (z.boss) this.updateBoss(z, dt, dist, nx, ny);
-      else if (z.kind === "exploder") this.updateExploder(z, dt, dist, nx, ny);
-      else if (z.kind === "summoner") this.updateSummoner(z, dt, dist, nx, ny);
-      else if (z.kind === "spitter" || z.kind === "warden") this.updateSpitter(z, dt, dist, nx, ny);
-      else if (z.kind === "stalker") this.updateStalker(z, dt, dist, nx, ny);
-      else if (z.kind === "lurker") this.updateLurker(z, dt, dist, nx, ny);
-      else if (z.kind === "carrier") this.updateCarrier(z, dt, dist, nx, ny);
+      else if (z.kind === "screecher") this.updateScreecher(z, dt, dist, nx, ny);
+      else if (campaignRole(z.kind) === "exploder") this.updateExploder(z, dt, dist, nx, ny);
+      else if (campaignRole(z.kind) === "summoner") this.updateSummoner(z, dt, dist, nx, ny);
+      else if (campaignRole(z.kind) === "spitter" || campaignRole(z.kind) === "warden") this.updateSpitter(z, dt, dist, nx, ny);
+      else if (campaignRole(z.kind) === "stalker") this.updateStalker(z, dt, dist, nx, ny);
+      else if (campaignRole(z.kind) === "lurker") this.updateLurker(z, dt, dist, nx, ny);
+      else if (campaignRole(z.kind) === "carrier") this.updateCarrier(z, dt, dist, nx, ny);
       else this.steerEnemy(z, dt, dist, nx, ny);
 
       if (z.chillT > 0) {
+        if (z.kind === "screecher" && z.mode === 2) {
+          z.mode = 0; z.bs = 0; z.ritualPulse = 0; z.warningT = 0; z.warningRadius = 0;
+          z.shootCd = 4.2;
+          this.addText(z.x, z.y - 38, "فریاد منجمد شد!", "#67efff");
+        }
         const slow = z.boss ? 0.84 : 0.60;
         z.x = ox + (z.x - ox) * slow;
         z.y = oy + (z.y - oy) * slow;
@@ -1958,10 +2344,10 @@ export class Game {
 
     for (const z of this.zombies) {
       if (this.state !== "playing") break;
-      if (!z.alive || z.spawnT > 0 || z.kind === "exploder") continue;
+      if (!z.alive || z.spawnT > 0 || campaignRole(z.kind) === "exploder") continue;
       if (z.boss && z.bossPose !== "idle" && !(z.bossPose === "strike" && z.boss.attack === "charge")) continue;
-      if (z.kind === "stalker" && (z.mode === 1 || z.mode === 3)) continue;
-      if (z.kind === "lurker" && z.mode < 2) continue; // readable wind-up before lunge
+      if (campaignRole(z.kind) === "stalker" && (z.mode === 1 || z.mode === 3)) continue;
+      if (campaignRole(z.kind) === "lurker" && z.mode < 2) continue; // readable wind-up before lunge
       z.hitCd -= dt;
       const dx = this.px - z.x, dy = this.py - z.y, r = z.def.radius + 16;
       const d2 = dx * dx + dy * dy;
@@ -1976,13 +2362,39 @@ export class Game {
   private finishZombiePosition(z: Zombie): void {
     z.x = Math.max(20, Math.min(ARENA_W - 20, z.x));
     z.y = Math.max(20, Math.min(ARENA_H - 20, z.y));
-    if (z.kind !== "ghost") this.collideObstaclesZombie(z);
+    if (campaignRole(z.kind) !== "ghost") this.collideObstaclesZombie(z);
   }
 
   private steerEnemy(z: Zombie, dt: number, dist: number, nx: number, ny: number): void {
+    // Heavies (Wave 20+): pinch corridor gaps between obstacles and the player's perimeter loop
+    const isHeavy = z.kind === "glacier" || z.kind === "shielder" || z.kind === "brute" || z.kind === "tank";
+    const obs = this.activeObstacles();
+    if (this.wave >= 20 && isHeavy && obs.length > 0 && dist > 110) {
+      let bestPinch: { x: number; y: number } | null = null;
+      let bestScore = Infinity;
+      const futureX = this.px + this.pvx * 0.45;
+      const futureY = this.py + this.pvy * 0.45;
+      for (const o of obs) {
+        const ocx = o.x + o.w * 0.5, ocy = o.y + o.h * 0.5;
+        const dx = futureX - ocx, dy = futureY - ocy;
+        const d = Math.hypot(dx, dy) || 1;
+        if (d > 420) continue;
+        const gx = Math.max(52, Math.min(ARENA_W - 52, ocx + (dx / d) * (Math.max(o.w, o.h) * 0.5 + 88)));
+        const gy = Math.max(52, Math.min(ARENA_H - 52, ocy + (dy / d) * (Math.max(o.w, o.h) * 0.5 + 88)));
+        const score = Math.hypot(gx - z.x, gy - z.y) + Math.hypot(gx - futureX, gy - futureY) * 0.55;
+        if (score < bestScore && !this.hitObstacle(gx, gy, z.def.radius * 0.8)) {
+          bestScore = score;
+          bestPinch = { x: gx, y: gy };
+        }
+      }
+      if (bestPinch && Math.hypot(bestPinch.x - z.x, bestPinch.y - z.y) > 28) {
+        this.moveEnemy(z, bestPinch.x - z.x, bestPinch.y - z.y, dt);
+        return;
+      }
+    }
     // Fast interceptors split wide and lead ahead of circular kiting so crowds
     // threaten escape corridors instead of collapsing into one trailing clump.
-    const fast = z.kind === "runner" || z.kind === "crawler" || z.kind === "ghost" || z.kind === "stalker";
+    const fast = campaignRole(z.kind) === "runner" || campaignRole(z.kind) === "crawler" || campaignRole(z.kind) === "ghost" || campaignRole(z.kind) === "stalker";
     const interceptor = fast && z.lane > 60;
     const lead = (interceptor ? 0.62 : fast ? 0.34 : 0.12) * Math.min(1, Math.max(0, (dist - 95) / 135));
     const lateral = z.flank * z.lane * (interceptor ? 1.35 : 1) * Math.min(1, Math.max(0, (dist - 55) / 155));
@@ -1994,7 +2406,7 @@ export class Game {
     const len = Math.hypot(dx, dy) || 1;
     let x = dx / len, y = dy / len;
     const r = z.def.radius * 0.78;
-    if (z.kind !== "ghost" && this.hitObstacle(z.x + x * 44, z.y + y * 44, r)) {
+    if (campaignRole(z.kind) !== "ghost" && this.hitObstacle(z.x + x * 44, z.y + y * 44, r)) {
       // Preserve tangential motion rather than walking into the midpoint of a wall.
       let tx = -y * z.flank, ty = x * z.flank;
       if (this.hitObstacle(z.x + tx * 40, z.y + ty * 40, r)) { tx = -tx; ty = -ty; }
@@ -2004,46 +2416,107 @@ export class Game {
     z.y += y * z.speed * dt;
   }
 
+  private updateScreecher(z: Zombie, dt: number, dist: number, nx: number, ny: number): void {
+    if (z.mode === 2) {
+      z.bs -= dt;
+      if (((this.time * 10) | 0) % 3 === 0) {
+        this.spawnParticle(z.x, z.y - 12, "#e14dff", 2.8, 125, 0.25);
+      }
+      if (z.bs <= 0) {
+        z.mode = 0;
+        z.ritualPulse = 0;
+        z.warningT = 0;
+        z.warningRadius = 0;
+        z.shootCd = 6.2 + this.waveRng.next() * 1.8;
+        if (this.nextWaveScreechBuff < 3) {
+          this.nextWaveScreechBuff++;
+        }
+        for (const o of this.zombies) {
+          if (!o.alive || o === z || o.spawnT > 0) continue;
+          if ((o.x - z.x) ** 2 + (o.y - z.y) ** 2 <= 280 ** 2) o.wardT = Math.max(o.wardT, 3.0);
+        }
+        this.audio.sfx("alert");
+        this.addText(z.x, z.y - 44, "فریاد تقویت! موج بعد سخت‌تر شد", "#e14dff");
+      }
+      return;
+    }
+    const sign = dist < 190 ? -0.8 : dist > 410 ? 1 : 0;
+    this.moveEnemy(z, nx * sign - ny * z.flank * 0.5, ny * sign + nx * z.flank * 0.5, dt);
+    z.shootCd -= dt;
+    if (z.shootCd <= 0 && dist < 540) {
+      z.mode = 2;
+      z.bs = 1.85;
+      z.ritualPulse = 1.85;
+      z.warningT = 1.85;
+      z.warningRadius = 86;
+      z.warningRange = 0;
+      z.warningX = z.x;
+      z.warningY = z.y;
+      z.warningColor = "#e14dff";
+      this.audio.sfx("screech");
+    }
+  }
+
   private updateStalker(z: Zombie, dt: number, dist: number, nx: number, ny: number): void {
     z.bs -= dt;
+    const isHunter = z.kind === "hunter" || this.wave >= 20;
     if (z.mode === 0) {
-      if (dist > 155 && (this.pvx !== 0 || this.pvy !== 0)) {
-        // Cut off the player's escape path ahead of their velocity vector.
-        const cutX = this.px + this.pvx * 0.58 - ny * z.flank * 48;
-        const cutY = this.py + this.pvy * 0.58 + nx * z.flank * 48;
+      if (dist > 135 && (this.pvx !== 0 || this.pvy !== 0)) {
+        // Chord interception: compute tangential orbit velocity around arena center and cut across the chord
+        let cutX = this.px + this.pvx * (isHunter ? 0.92 : 0.58) - ny * z.flank * (isHunter ? 28 : 48);
+        let cutY = this.py + this.pvy * (isHunter ? 0.92 : 0.58) + nx * z.flank * (isHunter ? 28 : 48);
+        if (isHunter) {
+          const cx = ARENA_W * 0.5, cy = ARENA_H * 0.5;
+          const rx = this.px - cx, ry = this.py - cy;
+          const rad = Math.hypot(rx, ry) || 1;
+          // angular velocity proxy around center
+          const cross = rx * this.pvy - ry * this.pvx;
+          if (Math.abs(cross) > rad * 40) {
+            const theta = Math.atan2(ry, rx) + (cross / (rad * rad)) * 0.95;
+            const chordX = cx + Math.cos(theta) * Math.min(rad * 0.88, rad);
+            const chordY = cy + Math.sin(theta) * Math.min(rad * 0.88, rad);
+            cutX = Math.max(54, Math.min(ARENA_W - 54, chordX));
+            cutY = Math.max(54, Math.min(ARENA_H - 54, chordY));
+          }
+        }
         this.moveEnemy(z, cutX - z.x, cutY - z.y, dt);
       } else {
         this.steerEnemy(z, dt, dist, nx, ny);
       }
-      if (z.bs <= 0 && dist > 55 && dist < 225) {
-        z.angle = Math.atan2(this.py + this.pvy * 0.16 - z.y, this.px + this.pvx * 0.16 - z.x);
-        z.mode = 1; z.bs = 0.62; z.warningT = z.bs; z.warningRadius = 0;
-        z.warningRange = 225; z.warningColor = "#ff83c5";
+      const dashTrigger = isHunter ? 265 : 225;
+      if (z.bs <= 0 && dist > 52 && dist < dashTrigger) {
+        const lead = isHunter ? 0.24 : 0.16;
+        z.angle = Math.atan2(this.py + this.pvy * lead - z.y, this.px + this.pvx * lead - z.x);
+        z.mode = 1;
+        z.bs = z.kind === "hunter" ? 0.46 : isHunter ? 0.54 : 0.62;
+        z.warningT = z.bs; z.warningRadius = 0;
+        z.warningRange = dashTrigger; z.warningColor = z.kind === "hunter" ? "#ffe291" : "#ff83c5";
       }
     } else if (z.mode === 1) {
       z.flash = Math.max(z.flash, 0.45);
       if (z.bs <= 0) { z.mode = 2; z.bs = 0.46; this.audio.sfx("charge"); }
     } else if (z.mode === 2) {
-      const dx = Math.cos(z.angle) * 466 * dt, dy = Math.sin(z.angle) * 466 * dt;
+      const lungeV = z.kind === "hunter" ? 515 : 466;
+      const dx = Math.cos(z.angle) * lungeV * dt, dy = Math.sin(z.angle) * lungeV * dt;
       if (this.hitObstacle(z.x + dx, z.y + dy, z.def.radius * 0.8) || z.bs <= 0) {
-        z.mode = 3; z.bs = 0.80 + Math.random() * 0.44;
+        z.mode = 3; z.bs = (z.kind === "hunter" ? 0.66 : 0.80) + this.waveRng.next() * 0.40;
       } else {
         z.x += dx; z.y += dy;
-        this.spawnParticle(z.x, z.y, "#ff83c5", 3, 32, 0.28);
+        this.spawnParticle(z.x, z.y, z.kind === "hunter" ? "#ffe291" : "#ff83c5", 3, 32, 0.28);
       }
     } else if (z.bs <= 0) {
-      z.mode = 0; z.bs = 1.05 + Math.random() * 0.95;
+      z.mode = 0; z.bs = (z.kind === "hunter" ? 0.72 : 1.05) + this.waveRng.next() * 0.85;
     }
   }
 
   private updateSpitter(z: Zombie, dt: number, dist: number, nx: number, ny: number): void {
-    const warden = z.kind === "warden";
+    const warden = campaignRole(z.kind) === "warden";
     const range = warden ? 465 : 405;
     if (z.mode === 1) {
       z.bs -= dt;
       if (z.bs <= 0) {
         z.mode = 0;
-        z.shootCd = (warden ? 2.45 : 1.75) + Math.random() * 1.25;
+        z.shootCd = (warden ? 2.45 : 1.75) + this.waveRng.next() * 1.25;
         if (!warden && z.nextPattern === 1) this.fireArcPoison(z, z.warningX, z.warningY, z.angle, 0.98);
         else {
           const spread = warden ? 1 : 0;
@@ -2069,7 +2542,7 @@ export class Game {
       z.angle = Math.atan2(z.warningY - z.y, z.warningX - z.x);
       const camping = Math.hypot(this.pvx, this.pvy) < 85;
       const lobChance = this.waveEvent === "toxic" ? 0.72 : camping ? 0.46 : 0.30;
-      z.nextPattern = !warden && this.wave >= 2 && Math.random() < lobChance ? 1 : 0;
+      z.nextPattern = !warden && this.wave >= 2 && this.waveRng.chance(lobChance) ? 1 : 0;
       if (z.nextPattern === 1) { z.warningRadius = 58; z.warningRange = 0; }
     }
   }
@@ -2158,11 +2631,11 @@ export class Game {
       z.bs -= dt;
       if (z.bs > 0) return;
       z.mode = 0;
-      z.shootCd = 4.4 + Math.random() * 1.7;
+      z.shootCd = 4.4 + this.waveRng.next() * 1.7;
       let protectedCount = 0;
       for (const o of this.zombies) {
         if (protectedCount >= 3) break;
-        if (!o.alive || o.boss || o === z || o.kind === "carrier" || (o.x - z.x) ** 2 + (o.y - z.y) ** 2 > 176 ** 2) continue;
+        if (!o.alive || o.boss || o === z || campaignRole(o.kind) === "carrier" || (o.x - z.x) ** 2 + (o.y - z.y) ** 2 > 176 ** 2) continue;
         o.wardT = Math.max(o.wardT, 1.75);
         protectedCount++;
       }
@@ -2203,7 +2676,7 @@ export class Game {
         for (let i = 0; i < count; i++) {
           const s = obtain(this.zombies);
           if (!s) break;
-          const a = Math.random() * Math.PI * 2;
+          const a = this.waveRng.next() * Math.PI * 2;
           this.placeZombie(s, ZOMBIES.walker, "walker", z.x + Math.cos(a) * 46, z.y + Math.sin(a) * 46, waveScale(this.wave).hpMul, waveScale(this.wave).speedMul);
           s.spawnT = 0.8;
           z.minionsLeft--;
@@ -2246,7 +2719,7 @@ export class Game {
         this.kills++;
         this.totalKills++;
         this.score += z.def.score;
-        if (Math.random() < 0.5 * this.coinMul()) this.dropPickup(z.x, z.y, "coin", 1);
+        if (this.waveRng.chance(0.5 * this.coinMul())) this.dropPickup(z.x, z.y, "coin", 1);
       }
     }
   }
@@ -2276,23 +2749,91 @@ export class Game {
     this.audio.sfx("charge");
   }
 
+  private pursueBoss(z: Zombie, dt: number, dist: number, nx: number, ny: number): void {
+    const attack = z.boss!.attack;
+    const playerSpeed = Math.min(360, Math.max(this.char.speed * Math.min(this.speedMul(), 1.45), Math.hypot(this.pvx, this.pvy)));
+    const lead = attack === "charge" ? 0.30 : attack === "necro" ? 0.18 : 0.08;
+    const preferred = attack === "beam" ? 208 : attack === "venom" ? 160 : attack === "necro" ? 115 : 76;
+    const routeRadius = z.def.radius * 0.74;
+    const obs = this.activeObstacles();
+    const covered = obs.some(o => rectEntry(z, { x: this.px, y: this.py }, o, routeRadius) !== undefined);
+    const orbit = !covered && dist < preferred + 35;
+    const tangent = attack === "charge" ? 0.08 : attack === "beam" ? 0.38 : attack === "venom" ? 0.93 : 0.57;
+    const sign = dist < preferred ? -0.56 : 0.52;
+    const goal = orbit
+      ? { x: z.x + 82 * (nx * sign - ny * tangent * z.bossSide), y: z.y + 82 * (ny * sign + nx * tangent * z.bossSide) }
+      : { x: this.px + this.pvx * lead, y: this.py + this.pvy * lead };
+    this.routeClock -= dt;
+    if (this.routeClock <= 0 || (this.bossRoute.length > 0 && Math.hypot(goal.x - this.routeGoal.x, goal.y - this.routeGoal.y) > 95)) {
+      this.bossRoute = bossPath(z, goal, obs, routeRadius, ARENA_W, ARENA_H);
+      this.routeGoal = goal;
+      this.routeClock = 0.31;
+    }
+    while (this.bossRoute.length > 1 && Math.hypot(this.bossRoute[0].x - z.x, this.bossRoute[0].y - z.y) < 7) this.bossRoute.shift();
+    const next = this.bossRoute[0];
+    if (!next) return;
+    const dx = next.x - z.x, dy = next.y - z.y, d = Math.hypot(dx, dy);
+    if (d < 1) return;
+    const closeSpeed = attack === "charge" ? 0.60 : attack === "venom" ? 0.56 : 0.47;
+    const chaseRatio = dist > 265 || covered ? Math.min(1.38, 0.87 + (dist - 265) / 860 + this.pressure.intensity * 0.34 + (z.bossEnraged ? 0.11 : 0)) : closeSpeed;
+    const step = Math.min(d, playerSpeed * Math.max(closeSpeed, chaseRatio) * dt);
+    z.x += dx / d * step; z.y += dy / d * step;
+  }
+
   private updateBoss(z: Zombie, dt: number, dist: number, nx: number, ny: number): void {
     const b = z.boss!;
+    const final = this.wave === CAMPAIGN_WAVES;
+    if (final && z.bossPose === "idle") {
+      const ratio = z.hp / z.maxHp;
+      const phase = ratio <= 0.29 ? 2 : ratio <= 0.68 ? 1 : 0;
+      if (phase > this.finalBossPhase) {
+        this.finalBossPhase++;
+        const lastPhase = this.finalBossPhase === 2;
+        z.bossEnraged = true;
+        this.bossPose(z, "phase", 1.15);
+        this.audio.sfx("boss");
+        this.addText(z.x, z.y - 62, lastPhase ? "فاز ۳: دروازهٔ مرگ" : "فاز ۲: محاصره", b.colors.glow);
+        // Freeze the targets at charge time: rings clearly signal the impact locations.
+        const hx = this.px + this.pvx * 0.36, hy = this.py + this.pvy * 0.36;
+        const axis = Math.atan2(this.py - z.y, this.px - z.x);
+        for (let i = 0; i < (lastPhase ? 5 : 3); i++) {
+          const offset = (i - 1) * (b.attack === "beam" ? 94 : 78);
+          const tangential = b.attack === "necro" ? i % 2 * 64 : 0;
+          const tx = Math.max(50, Math.min(ARENA_W - 50, hx - Math.sin(axis) * offset + Math.cos(axis) * tangential));
+          const ty = Math.max(50, Math.min(ARENA_H - 50, hy + Math.cos(axis) * offset + Math.sin(axis) * tangential));
+          this.fireArcPoison(z, tx, ty, Math.atan2(ty - z.y, tx - z.x), 1.08 + i * 0.12);
+        }
+        // Bespoke final-boss phase signatures
+        if (b.id === "foundry_final") {
+          for (const k of [-1, 1]) {
+            const fx = Math.max(70, Math.min(ARENA_W - 70, this.px - Math.sin(axis) * 125 * k));
+            const fy = Math.max(70, Math.min(ARENA_H - 70, this.py + Math.cos(axis) * 125 * k));
+            this.addZone(fx, fy, 68, 16, 4.2, false, "#ff8c63", "fire");
+          }
+        } else if (b.id === "lab_final") {
+          for (let s = 0; s < (lastPhase ? 2 : 1); s++) {
+            const sa = this.summonMinion(z, "screecher");
+            if (sa) { sa.anchorOwner = z; sa.hp = sa.maxHp = Math.min(130, sa.maxHp * 0.6); }
+          }
+        }
+        return;
+      }
+    }
     z.warningT = 0; z.warningRange = 0; z.warningRadius = 0;
     z.poseT = Math.max(0, z.poseT - dt);
     z.bs = z.poseT;
     z.bossCooldown -= dt;
-    const extremeRange = Math.max(170, Math.min(355, window.innerWidth * 0.66));
+    const extremeRange = Math.max(190, Math.min(b.attack === "charge" ? 435 : 390, window.innerWidth * 0.72));
     // No new committed strike begins offscreen on compact mobile.
     const visible = z.x >= this.camX + 15 && z.x <= this.camX + window.innerWidth - 15 &&
       z.y >= this.camY + 15 && z.y <= this.camY + window.innerHeight - 15;
 
     if (z.bossPose === "idle") {
       z.angle = Math.atan2(ny, nx);
-      const sign = (b.attack === "venom" || b.attack === "beam") && dist < 155 ? -0.56 : 1;
-      this.moveEnemy(z, nx * sign - ny * z.bossSide * 0.18, ny * sign + nx * z.bossSide * 0.18, dt);
-      if (z.bossCooldown > 0 || !visible || dist > extremeRange || dist < z.def.radius + 22) return;
-      if (!z.bossEnraged && z.hp <= z.maxHp * 0.50) {
+      this.pursueBoss(z, dt, dist, nx, ny);
+      const covered = this.activeObstacles().some(o => rectEntry(z, { x: this.px, y: this.py }, o) !== undefined);
+      if (z.bossCooldown > 0 || !visible || dist > extremeRange || covered) return;
+      if (!z.bossEnraged && z.hp <= z.maxHp * (this.wave >= 20 ? 0.61 : 0.50)) {
         z.bossEnraged = true;
         z.bossBurstsLeft = 0;
         this.bossPose(z, "phase", 0.82);
@@ -2305,7 +2846,9 @@ export class Game {
       z.bossSide = rhythm.side;
       z.nextPattern = rhythm.variant;
       z.bossFollowup = false;
+      this.finalBossChain = 0;
       if (rhythm.feint) {
+        if (b.id === "city_final") z.bossSide = (z.bossSide === 1 ? -1 : 1);
         z.angle += z.bossSide * 0.48;
         this.bossPose(z, "twitch", rhythm.twitch + 0.12);
       } else {
@@ -2330,7 +2873,7 @@ export class Game {
         z.bossCycle++;
         this.bossPose(z, "idle", 0);
         const safePause = b.id === "gravos" && this.powerRoute === "safe" ? 0.24 : 0;
-        z.bossCooldown = (z.bossEnraged ? 0.64 : 1.0) + safePause;
+        z.bossCooldown = (z.bossEnraged ? 0.64 : 1.0) * this.pressure.bossTempo + safePause;
       }
       return;
     }
@@ -2360,7 +2903,7 @@ export class Game {
       if (z.poseT <= 0) this.finishBossAttack(z);
     } else if (b.attack === "charge") {
       const dx = Math.cos(z.angle), dy = Math.sin(z.angle);
-      const speed = z.bossEnraged ? 686 : 618;
+      const speed = (z.bossEnraged ? 686 : 618) * (1 + this.pressure.intensity * 0.22);
       const x = z.x + dx * speed * dt, y = z.y + dy * speed * dt;
       const hitWall = x < 32 || y < 32 || x > ARENA_W - 32 || y > ARENA_H - 32 ||
         this.hitObstacle(x, y, z.def.radius * 0.84);
@@ -2371,7 +2914,9 @@ export class Game {
           this.hurtPlayer(b.damage + 6, dx, dy, z);
           z.hitCd = 0.72;
         }
-      } else if (!hitWall && z.bossEnraged && z.nextPattern === 1 && !z.bossFollowup && dist > 100) {
+      } else if ((!hitWall && z.bossEnraged && z.nextPattern === 1 && !z.bossFollowup && dist > 100) ||
+        (final && !hitWall && this.finalBossPhase > 0 && this.finalBossChain < this.finalBossPhase && dist > 90)) {
+        this.finalBossChain++;
         // A second lunge is another readable commit, never a surprise immediate hit.
         z.bossFollowup = true;
         this.prepareBossStrike(z, dist, nx, ny);
@@ -2379,8 +2924,12 @@ export class Game {
         this.finishBossAttack(z, hitWall ? 0.38 : 0);
       }
     } else if (b.attack === "beam") {
-      this.bossBeam(z);
-      if (z.poseT <= 0) this.finishBossAttack(z);
+      if (z.poseT > 0) this.bossBeam(z);
+      else if (this.wave >= 20 && z.bossEnraged && !z.bossFollowup && z.nextPattern === 1 && visible) {
+        z.bossFollowup = true;
+        z.nextPattern = 0;
+        this.prepareBossStrike(z, dist, nx, ny);
+      } else this.finishBossAttack(z);
     } else if (b.attack === "necro" && z.shieldUp) {
       const anchor = z.bossAnchor;
       if (z.poseT <= 0 || !anchor || !anchor.alive || anchor.anchorOwner !== z) {
@@ -2438,6 +2987,11 @@ export class Game {
         const offsets = z.bossEnraged && z.nextPattern === 0 ? [-0.46, 0.04, 0.48]
           : z.nextPattern === 0 ? [-0.40, 0.31] : [-0.46, 0.05, 0.53];
         const radius = z.bossTargetDist;
+        if (this.wave >= 20 && z.bossEnraged) {
+          // A delayed far-side cut: a visible arc gives time to pick the other exit.
+          const fl = angle - z.bossSide * 0.66;
+          this.fireArcPoison(z, z.x + Math.cos(fl) * radius * 1.21, z.y + Math.sin(fl) * radius * 1.21, fl, 1.34);
+        }
         offsets.forEach((offset, i) => {
           const a = angle + offset * z.bossSide;
           const d = radius * (i % 2 ? 0.91 : 1.04);
@@ -2449,15 +3003,26 @@ export class Game {
       }
       case "beam":
         this.bossPose(z, "strike", z.bossEnraged ? 0.52 : 0.44);
+        if (b.id === "foundry_final") {
+          const d = Math.min(340, Math.max(150, z.bossTargetDist * 0.85));
+          const perp = angle + Math.PI / 2;
+          for (const k of [-1, 1]) {
+            const sx = Math.max(70, Math.min(ARENA_W - 70, z.x + Math.cos(angle) * d + Math.cos(perp) * k * 108));
+            const sy = Math.max(70, Math.min(ARENA_H - 70, z.y + Math.sin(angle) * d + Math.sin(perp) * k * 108));
+            this.addZone(sx, sy, 56, 15, 3.0, false, "#ff8c63", "fire");
+          }
+        }
         this.audio.sfx("beam"); this.shake(5);
         break;
       case "necro": {
-        if (z.nextPattern === 1 && this.aliveZombieCount() < 94) {
-          const anchor = this.summonMinion(z, "warden");
+        if ((z.nextPattern === 1 || (b.id === "lab_final" && this.finalBossPhase > 0)) && this.aliveZombieCount() < 94) {
+          const anchor = this.summonMinion(z, b.id === "lab_final" ? "screecher" : "warden");
           if (anchor) {
             anchor.anchorOwner = z;
             anchor.hp = anchor.maxHp = Math.min(150, anchor.maxHp * 0.65);
             z.bossAnchor = anchor;
+            if (b.id === "lab_final") this.summonMinion(z, "glacier");
+            else if (this.wave >= 25 && z.bossEnraged) this.summonMinion(z, "stalker");
             z.shieldUp = true;
             this.bossPose(z, "strike", 3.2);
             this.audio.sfx("wave");
@@ -2479,7 +3044,7 @@ export class Game {
     z.shieldUp = false;
     z.bossAnchor = null;
     z.bossBurstsLeft = 0;
-    this.bossPose(z, "recovery", rhythm.punish + extra);
+    this.bossPose(z, "recovery", Math.max(0.66, rhythm.punish * this.pressure.bossRecovery) + extra);
   }
 
   private bossBeam(z: Zombie): void {
@@ -2530,8 +3095,8 @@ export class Game {
     if (this.aliveZombieCount() >= LIVE_CROWD_LIMIT) return null;
     const s = obtain(this.zombies);
     if (!s) return null;
-    const a = Math.random() * Math.PI * 2;
-    const scale = waveScale(this.wave);
+    const a = this.waveRng.next() * Math.PI * 2;
+    const scale = waveScale(this.campaignPlan.threatWave);
     this.placeZombie(s, ZOMBIES[kind], kind, z.x + Math.cos(a) * 60, z.y + Math.sin(a) * 60, scale.hpMul * 0.8, scale.speedMul);
     s.spawnT = 0.8;
     return s;
@@ -2554,20 +3119,42 @@ export class Game {
         b.vx = vx * c - b.vy * s;
         b.vy = vx * s + b.vy * c;
       }
-      b.x += b.vx * dt;
-      b.y += b.vy * dt;
-      if (b.x < 0 || b.x > ARENA_W || b.y < 0 || b.y > ARENA_H) { b.alive = false; continue; }
-      if (this.pointInObstacle(b.x, b.y)) {
-        if (b.lob) this.explode(b.x, b.y, b.aoe, b.dmg, true);
-        else for (let i = 0; i < 3; i++) this.spawnParticle(b.x, b.y, "#8a98a8", 2, 90, 0.2);
-        b.alive = false;
-        continue;
+      if (b.vortex) {
+        for (const z of this.zombies) {
+          if (!z.alive || z.spawnT > 0 || z.boss) continue;
+          const dx = b.x - z.x, dy = b.y - (z.y - 12);
+          const dist = Math.hypot(dx, dy);
+          if (dist > 14 && dist < 145) {
+            const pull = (1 - dist / 145) * 140 * dt;
+            z.x += (dx / dist) * pull;
+            z.y += (dy / dist) * pull;
+          }
+        }
       }
-
+      const ax = b.x, ay = b.y, bx = ax + b.vx * dt, by = ay + b.vy * dt;
+      const from = { x: ax, y: ay }, to = { x: bx, y: by };
+      const obs = this.activeObstacles();
+      let wallT = Infinity;
+      let hitObs: MapObstacle | null = null;
+      for (const o of obs) {
+        const wt = rectEntry(from, to, o);
+        if (wt !== undefined && wt < wallT) { wallT = wt; hitObs = o; }
+      }
+      const contacts: { z: Zombie; t: number }[] = [];
       for (const z of this.zombies) {
         if (!z.alive || z.spawnT > 0 || b.hit.has(z)) continue;
-        const dx = z.x - b.x, dy = (z.y - 12) - b.y;
-        if (dx * dx + dy * dy < (z.def.radius + 4) * (z.def.radius + 4)) {
+        if (ax === b.originX && ay === b.originY - 14 && (z.x - ax) * b.vx + (z.y - 12 - ay) * b.vy < 0) continue;
+        const t = circleEntry(ax, ay, bx, by, z.x, z.y - 12, z.def.radius + 4);
+        // The circle may overlap a thin wall. Do not hit through it.
+        if (t !== undefined && t < wallT &&
+            !obs.some(o => rectEntry(from, { x: z.x, y: z.y - 12 }, o) !== undefined)) contacts.push({ z, t });
+      }
+      contacts.sort((a, b) => a.t - b.t);
+      for (const { z, t } of contacts) {
+        if (!z.alive) continue;
+        b.x = ax + (bx - ax) * t;
+        b.y = ay + (by - ay) * t;
+        {
           if (b.lob) {
             this.explode(b.x, b.y, b.aoe, b.dmg, true);
             b.alive = false;
@@ -2592,9 +3179,49 @@ export class Game {
           const bulletAngle = Math.atan2(b.vy, b.vx);
           if (this.isShieldFrontalHit(z, bulletAngle)) b.pierce = 0;
           this.damageZombie(z, bd, (b.vx / sp) * bkb, (b.vy / sp) * bkb, bulletAngle);
-          this.spawnParticle(b.x, b.y, "#aee6ff", 2, 100, 0.2, 0);
+          this.spawnParticle(b.x, b.y, b.vortex ? "#d7b3ff" : "#aee6ff", 2, 100, 0.2, 0);
           if (b.pierce > 0) { b.pierce--; }
           else { b.alive = false; break; }
+        }
+      }
+      if (!b.alive) continue;
+      if (wallT !== Infinity && hitObs) {
+        if (b.ricochet > 0) {
+          const hx = ax + (bx - ax) * wallT;
+          const hy = ay + (by - ay) * wallT;
+          const dxSide = Math.min(Math.abs(hx - hitObs.x), Math.abs(hx - (hitObs.x + hitObs.w)));
+          const dySide = Math.min(Math.abs(hy - hitObs.y), Math.abs(hy - (hitObs.y + hitObs.h)));
+          if (dxSide <= dySide) b.vx = -b.vx;
+          else b.vy = -b.vy;
+          const safeT = Math.max(0, wallT - 0.03);
+          b.x = ax + (bx - ax) * safeT;
+          b.y = ay + (by - ay) * safeT;
+          b.ricochet--;
+          b.hit.clear();
+          for (let i = 0; i < 4; i++) this.spawnParticle(hx, hy, "#ffd98c", 2.5, 110, 0.22);
+        } else {
+          b.x = ax + (bx - ax) * wallT;
+          b.y = ay + (by - ay) * wallT;
+          if (b.lob) this.explode(b.x, b.y, b.aoe, b.dmg, true);
+          else for (let i = 0; i < 3; i++) this.spawnParticle(b.x, b.y, "#8a98a8", 2, 90, 0.2);
+          b.alive = false;
+        }
+      } else {
+        b.x = bx; b.y = by;
+        if (b.ricochet > 0 && (b.x < 16 || b.x > ARENA_W - 16 || b.y < 16 || b.y > ARENA_H - 16)) {
+          if (b.x < 16 || b.x > ARENA_W - 16) {
+            b.vx = -b.vx;
+            b.x = Math.max(18, Math.min(ARENA_W - 18, b.x));
+          }
+          if (b.y < 16 || b.y > ARENA_H - 16) {
+            b.vy = -b.vy;
+            b.y = Math.max(18, Math.min(ARENA_H - 18, b.y));
+          }
+          b.ricochet--;
+          b.hit.clear();
+          for (let i = 0; i < 4; i++) this.spawnParticle(b.x, b.y, "#ffd98c", 2.5, 110, 0.22);
+        } else if (b.x < 0 || b.x > ARENA_W || b.y < 0 || b.y > ARENA_H) {
+          b.alive = false;
         }
       }
     }
@@ -2657,17 +3284,74 @@ export class Game {
     if (poisonDps > 0) this.hurtPlayer(Math.min(29, poisonDps) * dt, 0, 0, null, true);
   }
 
-  // ------------------------------------------------------------ obstacles
+  // ------------------------------------------------------------ sector mechanics & obstacles
+
+  private initSectorMechanics(): void {
+    const id = this.map.id;
+    this.foundryGates = [];
+    this.foundryVents = [];
+    this.labQuarantines = [];
+    if (id === "foundry") {
+      this.foundryGates = [
+        { id: "gate_north", x: 1360, y: 485, w: 260, h: 54, timer: 1.5, cycle: 14, warnAt: 7, closeAt: 9.2, state: "open", label: "دروازه کوره A" },
+        { id: "gate_south", x: 980, y: 1268, w: 260, h: 54, timer: 8.5, cycle: 14, warnAt: 7, closeAt: 9.2, state: "open", label: "دروازه کوره B" },
+      ];
+      this.foundryVents = [
+        { id: "vent_w", x: 920, y: 690, r: 78, timer: 2.0, cycle: 11, warnAt: 6.5, activeAt: 8.3, state: "idle" },
+        { id: "vent_e", x: 1680, y: 1100, r: 78, timer: 7.5, cycle: 11, warnAt: 6.5, activeAt: 8.3, state: "idle" },
+      ];
+    } else if (id === "lab") {
+      this.labQuarantines = [
+        { id: "quar_nw", x: 600, y: 540, r: 145, timer: 2.0, cycle: 12, warnAt: 5.0, activeAt: 7.2, state: "safe" },
+        { id: "quar_se", x: 2000, y: 1260, r: 145, timer: 8.0, cycle: 12, warnAt: 5.0, activeAt: 7.2, state: "safe" },
+      ];
+    }
+  }
+
+  private updateSectorMechanics(dt: number): void {
+    if (this.obstacles.length === 0) return;
+    let pushed = false;
+    for (const g of this.foundryGates) {
+      const prev = g.state;
+      g.timer = (g.timer + dt) % g.cycle;
+      g.state = g.timer >= g.closeAt ? "closed" : g.timer >= g.warnAt ? "warning" : "open";
+      if (prev !== "warning" && g.state === "warning") this.audio.sfx("gate_warn");
+      if (prev !== "closed" && g.state === "closed") {
+        this.audio.sfx("gate_warn");
+        pushed = true;
+      }
+    }
+    if (pushed) {
+      this.collideObstaclesPlayer();
+      for (const z of this.zombies) if (z.alive && campaignRole(z.kind) !== "ghost") this.collideObstaclesZombie(z);
+      this.routeClock = 0;
+    }
+    for (const v of this.foundryVents) {
+      const prev = v.state;
+      v.timer = (v.timer + dt) % v.cycle;
+      v.state = v.timer >= v.activeAt ? "active" : v.timer >= v.warnAt ? "warning" : "idle";
+      if (prev !== "active" && v.state === "active") {
+        this.addZone(v.x, v.y, v.r, 15, v.cycle - v.activeAt, false, "#ff8c63", "fire");
+      }
+    }
+    for (const q of this.labQuarantines) {
+      q.timer = (q.timer + dt) % q.cycle;
+      q.state = q.timer >= q.activeAt ? "active" : q.timer >= q.warnAt ? "warning" : "safe";
+      if (q.state === "active" && Math.hypot(this.px - q.x, this.py - q.y) < q.r) {
+        this.hurtPlayer(12 * dt, 0, 0, null, true);
+      }
+    }
+  }
 
   private pointInObstacle(x: number, y: number): boolean {
-    for (const o of this.obstacles) {
+    for (const o of this.activeObstacles()) {
       if (x > o.x && x < o.x + o.w && y > o.y && y < o.y + o.h) return true;
     }
     return false;
   }
 
   private hitObstacle(x: number, y: number, r: number): boolean {
-    for (const o of this.obstacles) {
+    for (const o of this.activeObstacles()) {
       const cx = Math.max(o.x, Math.min(x, o.x + o.w));
       const cy = Math.max(o.y, Math.min(y, o.y + o.h));
       if (Math.hypot(x - cx, y - cy) < r) return true;
@@ -2677,7 +3361,7 @@ export class Game {
 
   private pushOutOfObstacles(x: number, y: number, r: number): { x: number; y: number } {
     let px = x, py = y;
-    for (const o of this.obstacles) {
+    for (const o of this.activeObstacles()) {
       const cx = Math.max(o.x, Math.min(px, o.x + o.w));
       const cy = Math.max(o.y, Math.min(py, o.y + o.h));
       const dx = px - cx, dy = py - cy;
@@ -2721,11 +3405,11 @@ export class Game {
       if (kind === "gem") this.wallet.gems += value;
       return;
     }
-    p.x = x + (Math.random() - 0.5) * 30;
-    p.y = y + (Math.random() - 0.5) * 30;
+    p.x = x + (this.waveRng.next() - 0.5) * 30;
+    p.y = y + (this.waveRng.next() - 0.5) * 30;
     p.kind = kind;
     p.value = value;
-    p.phase = Math.random() * 6.28;
+    p.phase = this.waveRng.next() * 6.28;
   }
 
   private updatePickups(dt: number): void {
@@ -2748,6 +3432,35 @@ export class Game {
     }
   }
 
+  canActivateOrbital(): boolean {
+    return this.state === "playing" && this.wave >= ORBITAL_MIN_WAVE && !this.orbitalUsed &&
+      this.orbitalCharge >= ORBITAL_KILLS && this.zombies.some(z => z.alive && !z.boss && z.spawnT <= 0);
+  }
+
+  activateOrbital(): boolean {
+    if (!this.canActivateOrbital()) return false;
+    this.orbitalCharge = 0;
+    this.orbitalUsed = true;
+    this.orbitalBlast();
+    return true;
+  }
+
+  private orbitalBlast(): void {
+    this.audio.sfx("nuke");
+    this.nukeFlash = this.reduceMotion ? 0.09 : 0.55;
+    this.orbitalRing = 1;
+    this.shake(this.reduceMotion ? 0 : 11);
+    let kills = 0;
+    for (const z of this.zombies) {
+      if (!z.alive || z.boss || z.spawnT > 0) continue;
+      this.killZombie(z, 1, true);
+      kills++;
+    }
+    for (const b of this.ebullets) b.alive = false;
+    for (const zone of this.zones) if (!zone.friendly) zone.alive = false;
+    this.addText(this.px, this.py - 42, "ضربهٔ مداری • " + kills.toLocaleString("fa-IR") + " حذف", "#ffd69a");
+  }
+
   private collectPickup(p: Pickup): void {
     switch (p.kind) {
       case "coin":
@@ -2762,7 +3475,7 @@ export class Game {
         this.addText(p.x, p.y, `+${p.value} جم`, "#c084ff");
         break;
       case "medkit":
-        this.hp = Math.min(this.maxHp, this.hp + p.value + 3 * this.talentLevel("t_triage"));
+        this.hp = Math.min(this.maxHp, this.hp + (p.value + 3 * this.talentLevel("t_triage")) * (1 - 0.35 * this.pressure.intensity) * this.pactMul("healMul"));
         this.audio.sfx("heal");
         this.addText(p.x, p.y, "+جان", "#6ee7a0");
         break;
@@ -2771,14 +3484,7 @@ export class Game {
         this.audio.sfx("xp");
         break;
       case "nuke": {
-        this.audio.sfx("nuke");
-        this.nukeFlash = this.reduceMotion ? 0.18 : 1;
-        this.shake(13);
-        for (const z of this.zombies) {
-          if (z.alive && !z.boss) this.killZombie(z);
-        }
-        for (const b of this.ebullets) b.alive = false;
-        this.addText(this.px, this.py - 40, "پاک‌سازی کامل!", "#ff2e2e");
+        this.orbitalBlast();
         break;
       }
       case "vacuum":
@@ -2793,10 +3499,10 @@ export class Game {
         break;
       case "crate": {
         this.audio.sfx("crate");
-        const roll = Math.random();
+        const roll = this.waveRng.next();
         if (roll < 0.4) {
           const pool = WEAPONS.filter((w) => w.id !== this.activeSlot()?.def.id);
-          const def = pool[(Math.random() * pool.length) | 0];
+          const def = pool[this.waveRng.int(pool.length)];
           this.secondary = this.makeSlot(def, true);
           this.usingSecondary = true;
           this.addText(p.x, p.y, def.faName + " موقت!", "#ffb02e");
@@ -2844,6 +3550,8 @@ export class Game {
   }
 
   buyWeapon(def: WeaponDef): boolean {
+    if (this.bankedEconomy && !["title", "arsenal", "select"].includes(this.state)) return false;
+    this.restoreBankedEconomy();
     if (this.unlocked.has(def.id)) {
       this.selectedWeapon = def.id;
       this.save();
@@ -2862,7 +3570,7 @@ export class Game {
   shopWeaponOffer(): { def: WeaponDef; cost: number } | null {
     if (this.state !== "shop" || this.shopTradeDone) return null;
     const ids = this.wave <= 2 ? ["shotgun", "crescent"] : this.wave < 6
-      ? ["crescent", "smg", "frost"] : ["frost", "railgun", "crossbow", "flame", "plasma", "tesla"];
+      ? ["crescent", "smg", "frost"] : ["frost", "railgun", "crossbow", "flame", "ricochet_saw", "plasma", "tesla", "pulse_ram", "grav_orb"];
     const options = ids.map(id => WEAPONS.find(w => w.id === id)!).filter(w => !!w && w.id !== this.primary?.def.id);
     if (!options.length) return null;
     const def = options[(this.wave - 1) % options.length];
@@ -2884,8 +3592,29 @@ export class Game {
     return true;
   }
 
-  healCost(): number { return 64 + this.healsBought * 48; }
-  healAmount(): number { return 22 + 3 * this.talentLevel("t_triage"); }
+  healCost(): number { return 64 + this.healsBought * 48 + Math.floor(Math.max(0, this.wave - 4) / 8) * 14; }
+  healAmount(): number { return Math.max(8, Math.round((22 + 3 * this.talentLevel("t_triage")) * (1 - 0.22 * this.pressure.intensity) * this.pactMul("healMul"))); }
+
+  acceptPact(pact: TacticalPact): boolean {
+    if (this.state !== "shop" || this.pactTaken || this.activePacts.has(pact.id)) return false;
+    if (!this.pactOffers.some(p => p.id === pact.id)) return false;
+    this.activePacts.add(pact.id);
+    this.pactTaken = true;
+    if (typeof pact.maxHpMul === "number") {
+      this.maxHp = Math.max(40, Math.round(this.maxHp * pact.maxHpMul));
+      this.hp = Math.min(this.maxHp, this.hp);
+    }
+    if (typeof pact.maxHpFlat === "number") {
+      this.maxHp += pact.maxHpFlat;
+      this.hp = Math.min(this.maxHp, this.hp + pact.maxHpFlat);
+    }
+    if (typeof pact.magMul === "number" && this.primary) {
+      this.primary.ammo = Math.min(this.primary.ammo, this.magSizeFor(this.primary.def));
+    }
+    this.audio.sfx("perk");
+    this.save();
+    return true;
+  }
 
   buyHeal(): boolean {
     if (this.hp >= this.maxHp) return false;
@@ -2911,7 +3640,7 @@ export class Game {
     const draw = (src: UpgradeDef[]) => {
       const copy = [...src];
       while (out.length < count && copy.length > 0) {
-        const idx = (Math.random() * copy.length) | 0;
+        const idx = this.shopRng.int(copy.length);
         out.push(copy.splice(idx, 1)[0]);
       }
     };
@@ -3002,18 +3731,18 @@ export class Game {
     if (this.wallet.coins < cost) { this.audio.sfx("empty"); return; }
     this.wallet.coins -= cost;
     this.cratesBought++;
-    const roll = Math.random();
+    const roll = this.shopRng.next();
     if (roll < 0.4) {
-      const coins = 60 + ((Math.random() * 90) | 0);
+      const coins = 60 + this.shopRng.int(90);
       this.wallet.coins += coins;
       this.addText(this.px, this.py - 30, `+${coins} سکه`, "#ffd24d");
     } else if (roll < 0.6) {
-      const gems = 1 + ((Math.random() * 3) | 0);
+      const gems = 1 + this.shopRng.int(3);
       this.wallet.gems += gems;
       this.addText(this.px, this.py - 30, `+${gems} جم`, "#c084ff");
     } else if (roll < 0.8) {
       const pool = WEAPONS.filter((w) => w.id !== this.activeSlot()?.def.id);
-      const def = pool[(Math.random() * pool.length) | 0];
+      const def = pool[this.shopRng.int(pool.length)];
       this.secondary = this.makeSlot(def, true);
       this.usingSecondary = true;
       this.addText(this.px, this.py - 30, def.faName + " موقت!", "#ffb02e");
@@ -3038,7 +3767,7 @@ export class Game {
         return;
       }
     }
-    const final = dmg * (1 - this.armor());
+    const final = dmg * (1 - this.armor()) * this.pressure.enemyDamage * this.pactMul("enemyDmgMul");
     this.hp -= final;
     this.sinceHurt = 0; this.regenAcc = 0;
     if (!dot) {
@@ -3063,6 +3792,7 @@ export class Game {
 
   private gameOver(): void {
     this.input.clearPointers?.();
+    this.restoreBankedEconomy();
     this.state = "gameover";
     if (this.score > this.highScore) this.highScore = this.score;
     if (this.wave > this.bestWave) this.bestWave = this.wave;

@@ -123,7 +123,7 @@ export const CHARACTERS: CharacterDef[] = [
 
 // ---------------------------------------------------------------- weapons
 
-export type WeaponSpecial = "none" | "flame" | "chain" | "lob" | "beam" | "curve" | "frost";
+export type WeaponSpecial = "none" | "flame" | "chain" | "lob" | "beam" | "curve" | "frost" | "shock" | "ricochet" | "vortex";
 
 export interface WeaponDef {
   id: string;
@@ -160,14 +160,14 @@ export const WEAPONS: WeaponDef[] = [
     damage: 9, fireRate: 1.5, projectiles: 6, spread: 0.38, magSize: 6, reloadTime: 1.5,
     bulletSpeed: 640, pierce: 0, aoe: 0, knockback: 220, price: 350,
     color: "#c9d4e0", tracer: "#ffd9a0", special: "none",
-    desc: "۶ گلوله در یک شلیک. دشمن نزدیک؟ مشکل حل.",
+    desc: "شش ساچمه با بادبزن منظم و ضربهٔ سنگین؛ برای نبرد نزدیک.",
   },
   {
     id: "smg", name: "CROC SMG", faName: "مسلسل SMG", rarity: "rare",
     damage: 7, fireRate: 10, projectiles: 1, spread: 0.13, magSize: 32, reloadTime: 1.25,
     bulletSpeed: 820, pierce: 0, aoe: 0, knockback: 60, price: 700,
     color: "#3ec6ff", tracer: "#9fe6ff", special: "none",
-    desc: "باران سریع گلوله برای پاک‌سازی جمعیت.",
+    desc: "آتش سریع؛ تیرها حین حرکت کمی بازتر می‌شوند.",
   },
   {
     id: "railgun", name: "RG-7 RAIL", faName: "ریل‌گان RG", rarity: "epic",
@@ -239,6 +239,27 @@ export const WEAPONS: WeaponDef[] = [
     color: "#67efff", tracer: "#b7fbff", special: "frost",
     desc: "هر برخورد حرکت دشمن را موقتاً کند می‌کند؛ برای باز کردن راه فرار.",
   },
+  {
+    id: "pulse_ram", name: "PULSE RAM", faName: "کوبندهٔ پالس", rarity: "epic",
+    damage: 49, fireRate: 1.65, projectiles: 1, spread: 0, magSize: 5, reloadTime: 1.65,
+    bulletSpeed: 0, pierce: 0, aoe: 0, knockback: 365, price: 1800,
+    color: "#d788ff", tracer: "#ffc4fe", special: "shock",
+    desc: "موج ضربهٔ مخروطی، برای باز کردن راه در فاصلهٔ نزدیک؛ از دیوار رد نمی‌شود.",
+  },
+  {
+    id: "ricochet_saw", name: "SAW-8 RICOCHET", faName: "دیسک بُرنده", rarity: "epic",
+    damage: 25, fireRate: 2.35, projectiles: 1, spread: 0.02, magSize: 9, reloadTime: 1.5,
+    bulletSpeed: 740, pierce: 2, aoe: 0, knockback: 115, price: 1650,
+    color: "#ff9f43", tracer: "#ffd98c", special: "ricochet",
+    desc: "تیغهٔ دوّار تا ۳ بار از دیوارها و موانع کمانه می‌کند و صف دشمنان را می‌بُرد.",
+  },
+  {
+    id: "grav_orb", name: "VOID VORTEX", faName: "توپ گرانشی", rarity: "legendary",
+    damage: 29, fireRate: 1.45, projectiles: 1, spread: 0.01, magSize: 6, reloadTime: 1.75,
+    bulletSpeed: 390, pierce: 4, aoe: 0, knockback: 45, price: 2950,
+    color: "#9d6bff", tracer: "#e2c8ff", special: "vortex",
+    desc: "گوی سیاه‌چاله با سرعت آهسته؛ دشمنان اطراف را به مرکز خود می‌کشد و عبور می‌کند.",
+  },
 
 ];
 
@@ -246,7 +267,7 @@ export const WEAPONS: WeaponDef[] = [
 
 export type ZombieKind =
   | "walker" | "runner" | "crawler" | "spitter"
-  | "brute" | "exploder" | "tank" | "summoner" | "ghost" | "stalker" | "warden" | "lurker" | "carrier" | "shielder" | "boss";
+  | "brute" | "exploder" | "tank" | "summoner" | "ghost" | "stalker" | "warden" | "lurker" | "carrier" | "shielder" | "screecher" | "brood" | "mirage" | "glacier" | "bloom" | "hunter" | "boss";
 
 export interface ZombieDef {
   kind: ZombieKind;
@@ -348,6 +369,36 @@ export const ZOMBIES: Record<ZombieKind, ZombieDef> = {
     hp: 72, speed: 54, damage: 14, hitCooldown: 0.95, radius: 20,
     coins: [4, 7], gemChance: 0.1, score: 34, minWave: 3, weight: (w) => 1.6 + w * 0.17,
     colors: { skin: "#5c6d7e", skinDark: "#394857", cloth: "#283340", eye: "#ff9f43" },
+  },
+  screecher: {
+    kind: "screecher", faName: "جیغ‌کش", hp: 39, speed: 59, damage: 14, hitCooldown: 1.15,
+    radius: 16, coins: [4, 7], gemChance: 0.07, score: 44, minWave: 21, weight: () => 0,
+    colors: { skin: "#e5aa6f", skinDark: "#895237", cloth: "#412e42", eye: "#fff2c2" },
+  },
+  brood: {
+    kind: "brood", faName: "مادرِ لارو", hp: 86, speed: 53, damage: 16, hitCooldown: 1.10,
+    radius: 23, coins: [6, 9], gemChance: 0.10, score: 58, minWave: 33, weight: () => 0,
+    colors: { skin: "#bf8857", skinDark: "#744728", cloth: "#512942", eye: "#fcb1d5" },
+  },
+  mirage: {
+    kind: "mirage", faName: "سراب‌رو", hp: 34, speed: 129, damage: 16, hitCooldown: 1.00,
+    radius: 14, coins: [4, 7], gemChance: 0.09, score: 51, minWave: 47, weight: () => 0,
+    colors: { skin: "#7ed3ff", skinDark: "#437393", cloth: "#272e5f", eye: "#c5efff" },
+  },
+  glacier: {
+    kind: "glacier", faName: "یخ‌زره", hp: 99, speed: 66, damage: 18, hitCooldown: 0.98,
+    radius: 23, coins: [5, 9], gemChance: 0.12, score: 64, minWave: 54, weight: () => 0,
+    colors: { skin: "#7bc9d4", skinDark: "#316477", cloth: "#243847", eye: "#fcffff" },
+  },
+  bloom: {
+    kind: "bloom", faName: "شکوفهٔ سمی", hp: 38, speed: 111, damage: 26, hitCooldown: 9,
+    radius: 16, coins: [4, 7], gemChance: 0.08, score: 49, minWave: 65, weight: () => 0,
+    colors: { skin: "#d197e8", skinDark: "#663c78", cloth: "#48375d", eye: "#eeff90" },
+  },
+  hunter: {
+    kind: "hunter", faName: "شکارچیِ سپیده", hp: 52, speed: 145, damage: 19, hitCooldown: 0.84,
+    radius: 16, coins: [6, 8], gemChance: 0.14, score: 68, minWave: 82, weight: () => 0,
+    colors: { skin: "#bd5a71", skinDark: "#622c48", cloth: "#482039", eye: "#ffe291" },
   },
   boss: {
     kind: "boss", faName: "باس",
@@ -632,7 +683,7 @@ export function xpNeed(level: number): number {
 /** HP/speed scaling per wave for zombies. */
 export function waveScale(wave: number): { hpMul: number; speedMul: number } {
   return {
-    hpMul: 1 + (wave - 1) * 0.15 + Math.pow(Math.max(0, wave - 6), 1.35) * 0.05,
+    hpMul: 1 + (Math.min(wave, 20) - 1) * 0.15 + Math.pow(Math.max(0, Math.min(wave, 20) - 6), 1.35) * 0.05 + 3.9 * (1 - Math.exp(-Math.max(0, wave - 20) / 26)),
     speedMul: Math.min(1.54, 1 + (wave - 1) * 0.027),
   };
 }
@@ -642,7 +693,8 @@ export function waveComposition(wave: number): Array<{ kind: ZombieKind; weight:
   const comp: Array<{ kind: ZombieKind; weight: number }> = [];
   for (const kind of ZOMBIE_KINDS) {
     const def = ZOMBIES[kind];
-    if (wave >= def.minWave) comp.push({ kind, weight: def.weight(wave) });
+    const weight = def.weight(wave);
+    if (wave >= def.minWave && weight > 0) comp.push({ kind, weight });
   }
   return comp;
 }

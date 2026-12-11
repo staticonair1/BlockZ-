@@ -7,11 +7,12 @@
 export type SfxId =
   | "shoot_pistol" | "shoot_shotgun" | "shoot_smg" | "shoot_railgun" | "shoot_plasma"
   | "shoot_flame" | "shoot_minigun" | "shoot_crossbow" | "shoot_grenade" | "shoot_tesla" | "shoot_laser"
+  | "shoot_frost" | "shoot_crescent" | "shoot_pulse_ram" | "shoot_ricochet" | "shoot_vortex"
   | "zombie_hit" | "zombie_die" | "player_hurt" | "reload" | "empty"
   | "coin" | "gem" | "powerup" | "heal" | "xp"
   | "upgrade" | "ui" | "wave" | "boss" | "dash" | "crate"
   | "win" | "lose" | "levelup" | "talent" | "perk" | "nuke" | "explode" | "beam" | "charge"
-  | "chain_pop" | "relay_lock" | "alert";
+  | "chain_pop" | "relay_lock" | "alert" | "screech" | "gate_warn";
 
 const MUTE_KEY = "game.muted";
 const MUSIC_VOL_KEY = "game.musicVol";
@@ -66,6 +67,26 @@ const SFX: Record<SfxId, Tone[]> = {
   shoot_laser: [
     { type: "sawtooth", f0: 1800, f1: 400, dur: 0.18, gain: 0.24 },
     { type: "sine", f0: 2600, f1: 600, dur: 0.12, gain: 0.12, delay: 0.03 },
+  ],
+  shoot_frost: [
+    { type: "sine", f0: 1600, f1: 720, dur: 0.13, gain: 0.18 },
+    { type: "triangle", f0: 2400, f1: 1180, dur: 0.11, gain: 0.12, delay: 0.02 },
+  ],
+  shoot_crescent: [
+    { type: "triangle", f0: 760, f1: 1220, dur: 0.09, gain: 0.18 },
+    { type: "sine", f0: 1140, f1: 520, dur: 0.1, gain: 0.1, delay: 0.03 },
+  ],
+  shoot_pulse_ram: [
+    { type: "sawtooth", f0: 190, f1: 46, dur: 0.22, gain: 0.34 },
+    { type: "triangle", f0: 420, f1: 110, dur: 0.16, gain: 0.22, delay: 0.01 },
+  ],
+  shoot_ricochet: [
+    { type: "sawtooth", f0: 980, f1: 1640, dur: 0.08, gain: 0.18 },
+    { type: "triangle", f0: 1480, f1: 620, dur: 0.1, gain: 0.14, delay: 0.03 },
+  ],
+  shoot_vortex: [
+    { type: "sine", f0: 180, f1: 620, dur: 0.24, gain: 0.24 },
+    { type: "triangle", f0: 360, f1: 130, dur: 0.22, gain: 0.16, delay: 0.04 },
   ],
   zombie_hit: [{ type: "triangle", f0: 200, f1: 90, dur: 0.07, gain: 0.18 }],
   zombie_die: [
@@ -168,6 +189,14 @@ const SFX: Record<SfxId, Tone[]> = {
   alert: [
     { type: "triangle", f0: 980, f1: 720, dur: 0.09, gain: 0.22 },
   ],
+  screech: [
+    { type: "sawtooth", f0: 620, f1: 1380, dur: 0.26, gain: 0.22 },
+    { type: "triangle", f0: 1180, f1: 490, dur: 0.24, gain: 0.16, delay: 0.08 },
+  ],
+  gate_warn: [
+    { type: "square", f0: 310, f1: 220, dur: 0.12, gain: 0.2 },
+    { type: "triangle", f0: 620, f1: 410, dur: 0.12, gain: 0.15, delay: 0.1 },
+  ],
 };
 
 const COALESCED_MS: Partial<Record<SfxId, number>> = {
@@ -186,6 +215,7 @@ export class AudioSystem {
   private musicTimer: number | null = null;
   private musicStep = 0;
   private musicIntensity: number | null = null;
+  private musicMapIndex = 0;
   private smoothIntensity = 0;
   private musicDuckUntil = 0;
   private lastPlayedAt = new Map<SfxId, number>();
@@ -204,7 +234,7 @@ export class AudioSystem {
     if (ctx.state === "running") {
       this.detachUnlock();
       if (this.musicIntensity !== null && this.musicTimer === null) {
-        this.startMusic(this.musicIntensity);
+        this.startMusic(this.musicIntensity, this.musicMapIndex);
       }
     } else if (ctx.state === "suspended") {
       try {
@@ -215,7 +245,7 @@ export class AudioSystem {
               if (!this.disposed && this.ctx === ctx && ctx.state === "running") {
                 this.detachUnlock();
                 if (this.musicIntensity !== null && this.musicTimer === null) {
-                  this.startMusic(this.musicIntensity);
+                  this.startMusic(this.musicIntensity, this.musicMapIndex);
                 }
               }
             })
@@ -405,9 +435,14 @@ export class AudioSystem {
    * 1.5 = busy/rush layer, 2 = Wave 5+ boss). Changing intensity blends layers
    * smoothly in-place without restarting the loop on every wave boundary.
    */
-  startMusic(intensity: number): void {
+  startMusic(intensity: number, mapIndex?: number): void {
     if (this.disposed) return;
     this.musicIntensity = intensity;
+    if (typeof mapIndex === "number" && Number.isFinite(mapIndex)) {
+      this.musicMapIndex = Math.max(0, Math.min(2, Math.floor(mapIndex)));
+    } else if (intensity <= 0) {
+      this.musicMapIndex = 0;
+    }
     const ctx = this.ctx;
     if (!ctx || ctx.state !== "running" || !this.master) return;
     if (this.musicTimer !== null && this.musicGain) {
@@ -442,21 +477,26 @@ export class AudioSystem {
         const t = this.ctx.currentTime;
         const s = this.musicStep++;
         const inten = this.smoothIntensity;
-        const bpm = inten >= 1.8 ? 136 : inten >= 1.3 ? 124 : inten >= 0.6 ? 116 : 92;
+        const mIdx = this.musicMapIndex;
+        const bpm = (inten >= 1.8 ? 136 : inten >= 1.3 ? 124 : inten >= 0.6 ? 116 : 92) + (mIdx === 1 ? 4 : mIdx === 2 ? -2 : 0);
         const stepDur = 60 / bpm / 2;
-        const bassPattern = inten >= 1.8
-          ? [55, 55, 65.4, 49, 55, 58.3, 65.4, 73.4]
-          : inten >= 0.6
-            ? [55, 55, 61.7, 49]
-            : [55, 49, 55, 43.7];
+        const bassPattern = mIdx === 1
+          ? (inten >= 1.8 ? [49, 49, 55, 41.2, 49, 58.3, 61.7, 46.2] : [49, 49, 55, 43.7])
+          : mIdx === 2
+            ? (inten >= 1.8 ? [58.3, 55, 61.7, 51.9, 58.3, 65.4, 61.7, 55] : [58.3, 55, 61.7, 51.9])
+            : (inten >= 1.8
+              ? [55, 55, 65.4, 49, 55, 58.3, 65.4, 73.4]
+              : inten >= 0.6
+                ? [55, 55, 61.7, 49]
+                : [55, 49, 55, 43.7]);
 
         // Calm foundation bass pulse (present across menu & waves)
         if (s % 2 === 0) {
           const osc = this.ctx.createOscillator();
           const env = this.ctx.createGain();
-          osc.type = "triangle";
+          osc.type = mIdx === 1 && inten >= 0.6 ? "sawtooth" : "triangle";
           osc.frequency.value = bassPattern[(s / 2) % bassPattern.length];
-          const g = inten < 0.5 ? 0.09 : 0.13;
+          const g = inten < 0.5 ? 0.09 : mIdx === 1 ? 0.11 : 0.13;
           env.gain.setValueAtTime(g, t);
           env.gain.exponentialRampToValueAtTime(0.001, t + stepDur * 1.85);
           osc.connect(env).connect(this.musicGain);
@@ -481,8 +521,8 @@ export class AudioSystem {
         if (inten >= 0.55 && s % 2 === 1) {
           const osc = this.ctx.createOscillator();
           const env = this.ctx.createGain();
-          osc.type = "square";
-          osc.frequency.value = inten >= 1.3 ? 5200 : 4200;
+          osc.type = mIdx === 2 ? "triangle" : "square";
+          osc.frequency.value = mIdx === 1 ? (inten >= 1.3 ? 3400 : 2800) : mIdx === 2 ? 1760 : (inten >= 1.3 ? 5200 : 4200);
           const pulseGain = Math.min(0.04, 0.018 + (inten - 0.5) * 0.02);
           env.gain.setValueAtTime(pulseGain, t);
           env.gain.exponentialRampToValueAtTime(0.001, t + 0.036);
@@ -491,14 +531,18 @@ export class AudioSystem {
           osc.stop(t + 0.045);
         }
 
-        // Busy-wave & Boss tension motif (distinct boss layer at intensity >= 1.6)
-        if (inten >= 1.3 && s % 4 === 2) {
+        // Busy-wave & Boss tension motif (distinct per-map scales)
+        if ((inten >= 1.3 || (mIdx > 0 && inten >= 0.85)) && s % 4 === 2) {
           const osc = this.ctx.createOscillator();
           const env = this.ctx.createGain();
-          osc.type = inten >= 1.8 ? "sawtooth" : "triangle";
-          const scale = [220, 261.6, 293.7, 329.6, 246.9, 220, 196, 220];
+          osc.type = inten >= 1.8 ? "sawtooth" : mIdx === 2 ? "sine" : "triangle";
+          const scale = mIdx === 1
+            ? [196, 220, 233.1, 293.7, 220, 196, 174.6, 196]
+            : mIdx === 2
+              ? [246.9, 261.6, 311.1, 329.6, 261.6, 246.9, 220, 233.1]
+              : [220, 261.6, 293.7, 329.6, 246.9, 220, 196, 220];
           osc.frequency.value = scale[(s / 4) % scale.length];
-          env.gain.setValueAtTime(inten >= 1.8 ? 0.052 : 0.028, t);
+          env.gain.setValueAtTime(inten >= 1.8 ? 0.052 : 0.026, t);
           env.gain.exponentialRampToValueAtTime(0.001, t + stepDur * 2.6);
           osc.connect(env).connect(this.musicGain);
           osc.start(t);

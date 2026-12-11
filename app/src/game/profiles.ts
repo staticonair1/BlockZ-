@@ -30,6 +30,8 @@ export interface ProfileSave {
   runs: number;
   introSeen?: boolean;
   tutorialSeen?: boolean;
+  clearedCampaignMaps?: number;
+  campaignCheckpoint?: RunCheckpoint | null;
 }
 
 export interface HudPrefs {
@@ -60,9 +62,26 @@ export function writeHudPrefs(prefs: HudPrefs): void {
   });
 }
 
-/** Snapshot taken before the wave following a cleared boss. Local, profile-scoped. */
+/** Snapshot of one wave entrance, stored atomically with the profile economy. */
 export interface RunCheckpoint {
-  version: 1;
+  version: 1 | 2;
+  campaignMap?: number;
+  primaryAmmo?: number;
+  x?: number;
+  y?: number;
+  bestCombo?: number;
+  intermission?: {
+    state: "perk" | "shop";
+    perkIds: string[];
+    offerIds: string[];
+    rerolls: number;
+    heals: number;
+    crates: number;
+    weaponTrade: boolean;
+    pactIds?: string[];
+    pactTaken?: boolean;
+    rngState?: number;
+  };
   wave: number;
   seed: number;
   charId: string;
@@ -76,7 +95,12 @@ export interface RunCheckpoint {
   kills: number;
   upgrades: Record<string, number>;
   perks: string[];
+  activePacts?: string[];
+  nextWaveScreechBuff?: number;
+  waveRngState?: number;
   powerRoute?: "none" | "safe" | "risky";
+  mastery?: number;
+  orbitalCharge?: number;
 }
 
 const CHECKPOINT_PREFIX = "blockz2.checkpoint.";
@@ -90,7 +114,7 @@ export function defaultSave(): ProfileSave {
     coins: 0, gems: 0, unlocked: ["pistol"], selectedChar: "ranger", selectedWeapon: "pistol",
     highScore: 0, totalKills: 0, bestWave: 0,
     level: 1, xp: 0, talentPoints: 0, talents: {}, runs: 0,
-    introSeen: false, tutorialSeen: false,
+    introSeen: false, tutorialSeen: false, clearedCampaignMaps: 0,
   };
 }
 
@@ -159,8 +183,14 @@ export class Profiles {
     storage.set("blockz2.save." + id, save);
   }
   readCheckpoint(id: string): RunCheckpoint | null {
-    const d = storage.get<RunCheckpoint | null>(CHECKPOINT_PREFIX + id, null);
-    if (!d || d.version !== 1 || !Number.isInteger(d.wave) || d.wave < 6 || (d.wave - 1) % 5 !== 0 ||
+    const profile = this.readSave(id);
+    const d = Object.prototype.hasOwnProperty.call(profile, "campaignCheckpoint") ? profile.campaignCheckpoint :
+      storage.get<RunCheckpoint | null>(CHECKPOINT_PREFIX + id, null);
+    if (!d || (d.version !== 1 && d.version !== 2) ||
+        !Number.isInteger(d.wave) || d.wave < 1 || d.wave > 100 ||
+        (d.version === 1 && (d.wave < 6 || (d.wave - 1) % 5 !== 0)) ||
+        (d.version === 2 && (!Number.isInteger(d.campaignMap) || d.campaignMap! < 1 ||
+          d.campaignMap! > Math.min(3, Math.max(0, Math.floor(profile.clearedCampaignMaps ?? 0)) + 1))) ||
         !Number.isInteger(d.seed) || !Number.isFinite(d.hp) || !Number.isFinite(d.maxHp) ||
         d.hp <= 0 || d.hp > d.maxHp || d.maxHp > 1000 ||
         !Number.isFinite(d.score) || !Number.isFinite(d.kills) ||

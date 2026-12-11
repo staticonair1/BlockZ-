@@ -10,7 +10,7 @@ PLATFORM="${BLOCKZ_ANDROID_PLATFORM:-36}"
 BUILD_TOOLS="${BLOCKZ_ANDROID_BUILD_TOOLS:-36.0.0}"
 SDK_TOOLS="$SDK/build-tools/$BUILD_TOOLS"
 ANDROID_JAR="$SDK/platforms/android-$PLATFORM/android.jar"
-OUT="${1:-$HERE/.build/BlockZ-Survival-Android-test.apk}"
+OUT="${1:-$HERE/.build/BlockZ-Blackout-Campaign-1.6.1-Android-test.apk}"
 WEB_ROOT="${BLOCKZ_WEB_DIST:-$WEB/dist}"
 BUILD_WEB="${BLOCKZ_BUILD_WEB:-1}"
 CACHE="$HERE/.build"
@@ -45,6 +45,11 @@ fi
   fail "No production web assets at $WEB_ROOT; expected index.html and assets/."
 mkdir -p -- "$WORK/assets/game" "$WORK/classes" "$WORK/dex"
 python3 "$HERE/pack-offline.py" "$WEB_ROOT" "$WORK/assets/game/index.html"
+mkdir -p "$WORK/assets/notices"
+FONT_LICENSE="$WEB/node_modules/@fontsource/vazirmatn/LICENSE"
+[[ -s "$FONT_LICENSE" ]] || fail "Missing Vazirmatn OFL notice; run npm ci in app/."
+cp -- "$FONT_LICENSE" "$WORK/assets/notices/Vazirmatn-OFL.txt"
+[[ ! -s "$ROOT/LICENSE" ]] || cp -- "$ROOT/LICENSE" "$WORK/assets/notices/BlockZ-LICENSE.txt"
 
 "$SDK_TOOLS/aapt2" compile --dir "$HERE/res" -o "$WORK/res.zip"
 "$SDK_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$HERE/AndroidManifest.xml" \
@@ -61,7 +66,7 @@ while IFS= read -r -d '' p; do classes+=("$p"); done < <(find "$WORK/classes" -n
 if [[ ! -s "$KEYSTORE" ]]; then
   (umask 077; keytool -genkeypair -storetype PKCS12 -keyalg RSA -keysize 2048 -validity 10000 \
     -keystore "$KEYSTORE" -storepass android -keypass android -alias androiddebugkey \
-    -dname "CN=Android Debug,O=BlockZ Survival Test,C=US" >/dev/null)
+    -dname "CN=Android Debug,O=BlockZ Blackout Test,C=US" >/dev/null)
 fi
 "$SDK_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias androiddebugkey \
   --ks-pass pass:android --key-pass pass:android --v2-signing-enabled true --v4-signing-enabled false \
@@ -69,13 +74,13 @@ fi
 "$SDK_TOOLS/zipalign" -c -P 16 4 "$WORK/signed.apk"
 "$SDK_TOOLS/apksigner" verify --verbose --print-certs "$WORK/signed.apk"
 "$SDK_TOOLS/aapt2" dump badging "$WORK/signed.apk" > "$WORK/badging.txt"
-grep -q "^package: name='com.blockz.arena.survival' versionCode='4' versionName='1.3.0-test'" "$WORK/badging.txt" \
-  || fail "APK is not the expected side-by-side Survival package/version."
+grep -q "^package: name='com.blockz.arena.blackout.campaignfix' versionCode='1' versionName='1.6.1-campaign-test'" "$WORK/badging.txt" \
+  || fail "APK is not the expected side-by-side Blackout package/version."
 grep -q "^launchable-activity: name='com.blockz.arena.survival.MainActivity'" "$WORK/badging.txt" \
-  || fail "Survival launch activity missing."
+  || fail "Blackout launch activity missing."
 "$SDK_TOOLS/aapt2" dump permissions "$WORK/signed.apk" > "$WORK/permissions.txt"
 if grep -q '^uses-permission' "$WORK/permissions.txt"; then
-  fail "Offline Survival APK declares an unexpected Android permission."
+  fail "Offline Blackout APK declares an unexpected Android permission."
 fi
 "$SDK_TOOLS/aapt2" dump xmltree --file AndroidManifest.xml "$WORK/signed.apk" > "$WORK/manifest.txt"
 grep -Eq 'android:screenOrientation[^=]*=(6|(\(type 0x10\))?0x0*6)[[:space:]]*$' "$WORK/manifest.txt" \
